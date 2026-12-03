@@ -1,0 +1,192 @@
+NEWS_AND_CA_UPDATER — THINGS TO LOOK OUT FOR
+===============================================
+
+MANDATORY CHANGE CONTROL
+-----------------------
+Read this file before every analysis or code change. Preserve the working
+architecture and previously fixed behaviour. Do not remove, bypass, simplify,
+or replace protected logic merely because an alternative looks cleaner.
+
+If a proposed change modifies a protected feature, STOP and ask for explicit
+approval before editing. Explain the current behaviour, why the change is
+necessary, exact impact, preservation alternatives and regression tests.
+Use this wording:
+"This changes [protected logic]. The reason is [reason], impact is [impact],
+and alternatives are [alternatives]. Do you explicitly approve this change?"
+
+General permission to fix a bug or edit a file is not approval to change
+unrelated protected behaviour. No production workflow run, Termux schedule
+change, Apps Script deployment, Drive overwrite, or secret change without
+specific authorization. Do not commit credentials or secret-bearing logs.
+Prefer minimal diffs; never blindly replace a complete file. Keep this guide
+updated when an approved change modifies protected behaviour. Separate facts
+verified from source/PRs from assumptions and user-reported live state.
+
+PROTECTED ARCHITECTURE
+----------------------
+
+1. SCHEDULING — TERMUX ONLY
+- Termux is the sole production scheduler. Current known dispatch cadence is
+  every three hours via scripts/github-dispatch.sh.
+- GitHub Actions is the execution environment, started by workflow_dispatch.
+  It is not the scheduler. Do not restore GitHub cron, Apps Script triggers,
+  polling monitors, or another scheduler without explicit approval.
+- Missed Termux dispatches due to no internet are not automatically retried.
+  Do not add battery/network-consuming polling or retry loops without approval.
+- Manual production workflow requires confirm_drive_upload=yes.
+- Do not alter Termux cron or run the production workflow without approval.
+
+2. PRODUCTION ENTRY POINT AND SOURCES
+- Production entry point is News_CA_Updater.py. temp.py is not the production
+  entry point. Do not substitute it.
+- Preserve RSS, AffairsCloud, Adda247 current-affairs and Adda247 Banking/RBI
+  source collection, date windows, filters, extraction and PDF layouts.
+- Preserve India Standard Time for date windows and PDF timestamps.
+- Preserve configured exclusions for recruitment, exam notices, results,
+  admit cards, quizzes, mock tests, promotional material and navigation clutter.
+- A successful run does not prove every source returned every expected item.
+  Inspect discovery, extraction, recovery and incomplete-item logs and spot-check
+  generated PDFs.
+
+3. ADDA247 PROXY AND ARTICLE RECOVERY
+- GitHub Actions must route Adda247 listing-page and article-page requests
+  through the dedicated Apps Script proxy. Direct GitHub-hosted requests
+  previously returned HTTP 403.
+- Proxy uses ADDA247_PROXY_URL and ADDA247_PROXY_SECRET Actions secrets.
+  Preserve shared-secret validation and bounded retry behaviour.
+- AffairsCloud and RSS use their existing direct-fetch paths; do not route all
+  sources through the Adda247 proxy.
+- Preserve Adda247 recovery pass: retry incomplete article extraction twice,
+  waiting 5 seconds then 15 seconds. If still unavailable, retain headline and
+  clickable source link in the PDF with an unavailable-text notice. Never
+  silently drop the article merely because full text could not be fetched.
+- Never log or commit the proxy secret, request headers or raw secret payloads.
+
+4. GOOGLE DRIVE UPLOAD BRIDGE — ITS OWN APPS SCRIPT
+- GoogleAppsScript/Code.gs is the Drive upload bridge. It is separate from
+  the Adda247 proxy and the notification webhook.
+- GitHub Actions uses GOOGLE_APPS_SCRIPT_URL and GOOGLE_APPS_SCRIPT_SECRET.
+- Only Daily_Articles.pdf and Daily_Articles_Mobile.pdf are accepted.
+- Desktop PDF goes in the configured destination folder. Mobile PDF goes in
+  its Mobile child folder.
+- Update existing files in place to preserve Drive file IDs; create only when
+  no existing named file is found.
+- Preserve shared-secret validation, constant-time comparison, filename
+  allow-list, request-size checks and Drive API v3 behaviour.
+- Both PDF uploads are required for production success. Do not claim success
+  if either upload fails. Do not change destination, names or overwrite rules
+  without approval.
+
+5. PDF OUTPUTS AND CREDENTIALS
+- Generate desktop and mobile PDFs from the same collected article data.
+- Preserve final Drive names Daily_Articles.pdf and Daily_Articles_Mobile.pdf.
+- Preserve local Android/Pydroid compatibility: Actions credentials come from
+  environment secrets; local execution continues using the existing JSON-file
+  credential path.
+- Never commit the service-account JSON. Keep Drive permissions scoped to the
+  required destination folder.
+- Preserve workflow artifact retention and local Termux behaviour. Termux PDF
+  formatting and Drive sync logic must not be casually replaced with Drive API
+  polling.
+
+6. COMPLETION EMAIL WEBHOOK — ANOTHER APPS SCRIPT
+- Production workflow itself posts completion status to a separate notification
+  Apps Script webhook. This is not the Drive upload bridge or Adda247 proxy.
+- Notification helper source includes Scheduler.gs; project timezone is
+  Asia/Kolkata. ALERT_EMAIL is recipient; LAST_NOTIFIED_RUN_ID deduplicates.
+- Preserve truthful success/failure calculation based on job status and
+  scraper/upload step outcome, and include GitHub run URL.
+- Notification step uses always() and continue-on-error. Notification failure
+  must not turn successful scraping/uploads into a failed production result.
+- Webhook response timeout is 120 seconds. A client-side timeout alone does
+  not prove email delivery failed. Check Apps Script execution and inbox before
+  retrying or changing deduplication.
+- Preserve authentication, run-ID deduplication, HTML escaping and safe email
+  formatting. Never log webhook secrets.
+
+7. DEPLOYMENT AND SECURITY BOUNDARIES
+- GitHub workflow, Termux cron, Adda247 proxy, Drive upload bridge, and
+  notification webhook are separate components.
+- A repository commit does not deploy Apps Script. Editing one Apps Script
+  project does not update another. Verify the exact project and deployment URL.
+- Required secret names in the current workflow include GOOGLE_SERVICE_ACCOUNT_JSON,
+  ADDA247_PROXY_URL, ADDA247_PROXY_SECRET, GOOGLE_APPS_SCRIPT_URL,
+  GOOGLE_APPS_SCRIPT_SECRET, NOTIFICATION_WEBHOOK_URL and
+  NOTIFICATION_WEBHOOK_SECRET. Never expose their values.
+- No Apps Script deployment, production run, Drive overwrite, or schedule
+  modification without explicit authorization.
+
+KNOWN ISSUES, ROOT CAUSES AND FIXES — ALL PRs
+--------------------------------------------
+
+PR #1 — Migrate News and Current Affairs updater to GitHub Actions
+https://github.com/vinay3301/NEWS_and_CA_Updater/pull/1
+- Added cloud runner while retaining RSS/AffairsCloud/Adda247 collection and
+  PDF layouts; environment credentials for Actions while preserving local
+  Android/Pydroid JSON-file credentials; IST timestamps; desktop/mobile PDFs;
+  Drive upload and workflow artifacts.
+- The original PR proposed a GitHub schedule. Current design later changed:
+  Termux is now sole scheduler. Do not restore GitHub cron.
+
+PR #2 — Fix completion email webhook timeout
+https://github.com/vinay3301/NEWS_and_CA_Updater/pull/2
+- Run 45585984677 completed scraping and Drive uploads but webhook response
+  exceeded the original 30-second timeout. Increased timeout to 120 seconds.
+- Notification remains non-blocking. Timeout does not prove email was not sent.
+
+PR #3 — Fix notification webhook indentation error
+https://github.com/vinay3301/NEWS_and_CA_Updater/pull/3
+- Inline Python failed with IndentationError because with urlopen(...) was
+  aligned with try instead of nested within it. Corrected indentation and
+  retained 120-second timeout. Validate YAML block indentation and Python syntax.
+
+PR #4 — Document completion notification webhook timeout
+https://github.com/vinay3301/NEWS_and_CA_Updater/pull/4
+- Documented 120-second timeout, separate notification webhook, and why a
+  client timeout alone does not establish whether email was sent.
+
+ADDITIONAL PROJECT OPERATING FIXES
+----------------------------------
+- Adda247 direct fetch from GitHub Actions returned 403. Production requests
+  were moved through the Apps Script proxy. Keep this route.
+- Adda247 incomplete articles are retained as headline + source link after
+  bounded retries rather than silently removed.
+- Termux became the only scheduler; GitHub schedule and separate polling
+  monitor were removed/not part of the current production design.
+- Completion emails are posted directly by the workflow to the separate
+  notification webhook; no 10-minute monitor or workflow_run notifier.
+- Keep three Apps Script responsibilities separate: Adda247 proxy, Drive
+  upload bridge, completion notification handler.
+
+CHECKLIST BEFORE AND AFTER EVERY CHANGE
+---------------------------------------
+Before:
+[ ] Read this file and README.md.
+[ ] Inspect News_CA_Updater.py, requirements, workflow and relevant helpers.
+[ ] Identify the exact Apps Script project if a web app is involved.
+[ ] Identify effects on Termux schedule, source windows, proxy, retry/fallback,
+    PDF, Drive overwrite or notification behaviour.
+[ ] Ask for explicit approval if protected behaviour must change.
+
+After:
+[ ] Review full diff for unrelated removals.
+[ ] Run available Python syntax and regression tests.
+[ ] Validate workflow YAML and inline Python indentation.
+[ ] Verify Adda247 proxy, retries and headline/link fallback when affected.
+[ ] Verify both PDFs and layouts when PDF code changes.
+[ ] Verify Drive filenames, destinations and update-in-place behaviour.
+[ ] Verify notification timeout, authentication, deduplication and
+    continue-on-error behaviour when notification code changes.
+[ ] Ensure no secrets or credential files entered the diff.
+[ ] Do not deploy, overwrite Drive files or run production workflow without
+    explicit authorization.
+[ ] Update this guide with issue, root cause, fix, tests and PR link.
+
+AUDIT BASIS
+-----------
+Repository vinay3301/NEWS_and_CA_Updater; default branch main.
+GitHub PR history returned #1–#4; all four show merged_at metadata. PR #3
+description contained stale text saying it had not yet merged; GitHub merged_at
+was treated as authoritative. Current README, workflow, Code.gs and Scheduler.gs
+were inspected. Live Termux installation and deployed Apps Script projects
+must be checked independently; repository files do not prove deployment parity.

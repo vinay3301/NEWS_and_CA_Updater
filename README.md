@@ -140,7 +140,7 @@ If an Adda247 article is incomplete during the first pass:
 1. It is queued for a recovery pass after the initial current-affairs and banking collection.
 2. The script retries the article twice, waiting 5 seconds and then 15 seconds.
 3. If the article is still unavailable, the entry is retained in the PDF with its headline and clickable source article link.
-4. The PDF displays a notice that the article text was unavailable after retries.
+4. The PDF displays a notice that the article text was unavailable in this run.
 
 This is intentional: a failed article fetch should not silently erase the article from the digest. The workflow log also reports the number of articles discovered, initially extracted, recovered, and still incomplete.
 
@@ -150,7 +150,7 @@ In GitHub Actions, successfully extracted Adda247 articles are saved in the Acti
 
 If an Adda247 listing page cannot be read, or a section is empty, saved articles within that section's date window are included instead. The cache must be filled by at least one successful run first.
 
-Proxy calls are at least 2 seconds apart. After 5 refused (HTTP 403/429) requests in a row, article fetches and recovery retries are skipped; listing pages are still tried, and one success resumes article fetches.
+Proxy calls are at least 2 seconds apart. A refused (HTTP 403/429) article is requested once per pass, because the proxy already retries it; listing pages get three attempts. After 5 refused URLs in a row the script waits 60 seconds and carries on. After 3 such waits with no success, article fetches and recovery retries are skipped; listing pages are still tried, and one success resumes article fetches. The recovery pass stops retrying after 20 minutes.
 
 A run is **degraded** when AffairsCloud returns nothing or an Adda247 section is empty, partial or filled from saved articles. The PDF shows a notice, the run log shows a warning, and the notification's workflow name includes `DEGRADED`. The success/failure conclusion is unchanged.
 

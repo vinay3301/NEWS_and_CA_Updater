@@ -170,6 +170,15 @@ ADDA247 403 RESILIENCE (approved by the owner, 5 Dec 2026)
   The .gs change needs a manual deployment to the proxy project.
 - Tests: offline simulation only; no production run.
 
+ADDA247 REQUEST LIMIT CORRECTION (approved by the owner, 5 Dec 2026)
+-------------------------------------------------------------------
+- Issue: run #72 counted attempts, not URLs, so two failing articles could stop
+  all article fetches; 39 Banking articles were never tried.
+- Fix: count refused URLs, wait 60 s and continue (3 waits maximum), one
+  Python attempt per refused article, 20-minute limit on recovery retries,
+  PDF notice now says "unavailable in this run".
+- Tests: offline simulation only.
+
 CHECKLIST BEFORE AND AFTER EVERY CHANGE
 ---------------------------------------
 Before:

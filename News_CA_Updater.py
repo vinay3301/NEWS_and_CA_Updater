@@ -249,15 +249,19 @@ class Adda247ProxySession:
         "www.currentaffairs.adda247.com"
     }
 
-    # Pause between proxy calls, and the number of refused (403/429) requests
-    # in a row after which further article fetches are skipped.
+    # Pause between proxy calls. After BLOCK_THRESHOLD refused (403/429) URLs
+    # in a row, wait and carry on; after MAX_COOLDOWNS waits with no success in
+    # between, skip further article fetches.
     MIN_INTERVAL_SECONDS = 2.0
     BLOCK_THRESHOLD = 5
+    COOLDOWN_SECONDS = 60
+    MAX_COOLDOWNS = 3
 
     def __init__(self, direct_session):
         self.direct_session = direct_session
         self.proxy_transport = requests.Session()
         self.refused_in_a_row = 0
+        self.cooldowns_used = 0
         self.last_call = 0.0
 
     @property
@@ -269,6 +273,18 @@ class Adda247ProxySession:
         return parsed.path.rstrip("/") in (
             "", "/latest-posts", "/banking-current-affairs"
         )
+
+    def _note_refused_url(self):
+        self.refused_in_a_row += 1
+        if self.blocked and self.cooldowns_used < self.MAX_COOLDOWNS:
+            self.cooldowns_used += 1
+            print(
+                f"[Adda247 Proxy] {self.refused_in_a_row} URLs refused in a row; "
+                f"waiting {self.COOLDOWN_SECONDS}s "
+                f"({self.cooldowns_used}/{self.MAX_COOLDOWNS})."
+            )
+            time.sleep(self.COOLDOWN_SECONDS)
+            self.refused_in_a_row = 0
 
     def _pace(self):
         wait = self.last_call + self.MIN_INTERVAL_SECONDS - time.monotonic()
@@ -297,12 +313,12 @@ class Adda247ProxySession:
         # Listing pages are always tried; one success reopens article fetches.
         if self.blocked and not self.is_listing_url(parsed):
             raise RuntimeError(
-                f"Skipped: Adda247 refused {self.refused_in_a_row} requests in a row."
+                f"Skipped: Adda247 still refusing after {self.cooldowns_used} waits."
             )
 
         last_error = None
-        origin_status = 0
         for attempt in range(1, 4):
+            origin_status = 0
             try:
                 self._pace()
                 proxy_response = self.proxy_transport.post(
@@ -318,6 +334,7 @@ class Adda247ProxySession:
                 page_html = result.get("html") or ""
                 if result.get("ok") and origin_status == 200 and page_html:
                     self.refused_in_a_row = 0
+                    self.cooldowns_used = 0
                     response = requests.Response()
                     response.status_code = 200
                     response.url = url
@@ -345,12 +362,15 @@ class Adda247ProxySession:
                 f"[Adda247 Proxy] Attempt {attempt}/3 failed for {url}: "
                 f"{type(last_error).__name__}: {last_error}"
             )
-            if origin_status in (403, 429):
-                self.refused_in_a_row += 1
-                if self.blocked and not self.is_listing_url(parsed):
-                    break
+            # The proxy already retries a refused origin request three times,
+            # so only listing pages are asked for again.
+            if origin_status in (403, 429) and not self.is_listing_url(parsed):
+                break
             if attempt < 3:
                 time.sleep(3 * attempt)
+
+        if origin_status in (403, 429):
+            self._note_refused_url()
 
         raise RuntimeError(
             f"Adda247 proxy failed after {attempt} attempt(s) for {url}: {last_error}"
@@ -363,6 +383,7 @@ class Adda247ProxySession:
 # === SAVED ADDA247 ARTICLES (GitHub Actions only) ===
 # Successfully extracted articles are kept between runs, so each is downloaded
 # once and a refused listing page does not empty its section.
+ADDA247_RECOVERY_BUDGET_SECONDS = 20 * 60
 ADDA247_CACHE_FILE = os.environ.get("ADDA247_CACHE_FILE", "").strip()
 
 
@@ -2358,11 +2379,15 @@ def retry_incomplete_adda247_articles(rows, session):
         f"{len(incomplete_by_url)} incomplete article(s)."
     )
 
+    # Stay well inside the workflow's 90-minute job limit.
+    deadline = time.monotonic() + ADDA247_RECOVERY_BUDGET_SECONDS
     still_incomplete = []
     for url, affected_rows in incomplete_by_url.items():
         row = affected_rows[0]
         recovered = False
-        retry_waits = () if getattr(session, "blocked", False) else (5, 15)
+        out_of_time = time.monotonic() >= deadline
+        blocked = getattr(session, "blocked", False)
+        retry_waits = () if blocked or out_of_time else (5, 15)
         for retry_number, wait_seconds in enumerate(retry_waits, start=1):
             print(
                 f"[Adda247] Recovery retry {retry_number}/2: "
@@ -3649,7 +3674,7 @@ def generate_pdf_document(
                 story.append(
                     Paragraph(
                         '<font color="#B45309"><b>Article text unavailable '
-                        'after retries. Open the source link above.</b></font>',
+                        'in this run. Open the source link above.</b></font>',
                         meta_style
                     )
                 )

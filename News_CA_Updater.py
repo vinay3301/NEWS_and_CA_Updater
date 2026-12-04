@@ -2320,27 +2320,109 @@ def extract_affairscloud_rich_content(
 
 def extract_adda247_article_content(session, url, headline):
     """
-    Extract one Adda247 article and explicitly report whether substantive
-    article content was obtained. Keep the existing parser and PDF blocks.
+    Lightweight Adda247 extraction.
+
+    The listing-page parser already supplies each article's title, URL and date.
+    Fetch the article page only to read its meta description (or JSON-LD
+    description fallback) and featured image. Do not run Adda247 pages through
+    the much larger AffairsCloud full-body parser.
     """
     saved = adda_store.content(url)
     if saved:
         return (*saved, True)
 
-    plain_text, structured_blocks, image_url = (
-        extract_affairscloud_rich_content(session, url, headline)
-    )
+    try:
+        resp = session.get(
+            url,
+            headers=HEADERS,
+            timeout=8
+        )
+        if resp.status_code != 200:
+            print(
+                f"[Adda247 Article] HTTP {resp.status_code}; "
+                f"could not read description: {url}"
+            )
+            return headline, [], None, False
 
-    normalized_text = re.sub(r"\s+", " ", (plain_text or "")).strip().casefold()
-    normalized_headline = re.sub(r"\s+", " ", (headline or "")).strip().casefold()
-    content_ok = (
-        bool(normalized_text)
-        and normalized_text != normalized_headline
-        and len(normalized_text) > len(normalized_headline) + 20
-    )
+        soup = BeautifulSoup(resp.text, "html.parser")
 
-    return plain_text, structured_blocks, image_url, content_ok
+        description = ""
+        for attrs in (
+            {"name": re.compile(r"^description$", re.I)},
+            {"property": re.compile(r"^og:description$", re.I)}
+        ):
+            tag = soup.find("meta", attrs=attrs)
+            if tag and tag.get("content"):
+                description = sanitize_text(tag["content"])
+                if description:
+                    break
 
+        # Some pages expose the description only in structured JSON-LD.
+        if not description:
+            for script in soup.find_all(
+                "script", type="application/ld+json"
+            ):
+                try:
+                    data = json.loads(script.string or script.get_text())
+                except (TypeError, ValueError):
+                    continue
+
+                pending = data if isinstance(data, list) else [data]
+                while pending and not description:
+                    item = pending.pop(0)
+                    if isinstance(item, dict):
+                        value = item.get("description")
+                        if isinstance(value, str) and value.strip():
+                            description = sanitize_text(value)
+                            break
+                        graph = item.get("@graph")
+                        if isinstance(graph, list):
+                            pending.extend(graph)
+                    elif isinstance(item, list):
+                        pending.extend(item)
+
+                if description:
+                    break
+
+        image_url = None
+        image_tag = (
+            soup.find("meta", property="og:image")
+            or soup.find(
+                "meta",
+                attrs={"name": re.compile(r"^twitter:image$", re.I)}
+            )
+        )
+        if image_tag and image_tag.get("content"):
+            candidate = image_tag["content"].strip()
+            if is_valid_url(candidate):
+                image_url = candidate
+
+        description = description[:500]
+        content_ok = bool(
+            description
+            and description.casefold()
+            != sanitize_text(headline).casefold()
+        )
+
+        print(
+            f"[Adda247 Article] Description "
+            f"{'found' if content_ok else 'not found'} "
+            f"({len(description)} characters): {url}"
+        )
+
+        return (
+            description or headline,
+            [],
+            image_url,
+            content_ok
+        )
+
+    except Exception as exc:
+        print(
+            f"[Adda247 Article] Description extraction failed for "
+            f"{url}: {type(exc).__name__}: {exc}"
+        )
+        return headline, [], None, False
 
 def retry_incomplete_adda247_articles(rows, session):
     """

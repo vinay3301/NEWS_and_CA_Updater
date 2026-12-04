@@ -144,6 +144,16 @@ If an Adda247 article is incomplete during the first pass:
 
 This is intentional: a failed article fetch should not silently erase the article from the digest. The workflow log also reports the number of articles discovered, initially extracted, recovered, and still incomplete.
 
+### Saved articles, request limits and degraded runs
+
+In GitHub Actions, successfully extracted Adda247 articles are saved in the Actions cache (`.cache/adda247.json`) and reused for up to 90 days. Only new articles are downloaded; later edits to a saved article are not picked up. GitHub removes caches that are not accessed for 7 days.
+
+If an Adda247 listing page cannot be read, or a section is empty, saved articles within that section's date window are included instead. The cache must be filled by at least one successful run first.
+
+Proxy calls are at least 2 seconds apart. After 5 refused (HTTP 403/429) requests in a row, article fetches and recovery retries are skipped; listing pages are still tried, and one success resumes article fetches.
+
+A run is **degraded** when AffairsCloud returns nothing or an Adda247 section is empty, partial or filled from saved articles. The PDF shows a notice, the run log shows a warning, and the notification's workflow name includes `DEGRADED`. The success/failure conclusion is unchanged.
+
 ### AffairsCloud
 
 AffairsCloud article pages are fetched directly by the Python runner. Its extractor is designed to preserve article structure such as headings, bold text, links, bullet lists, and tables while removing known promotional and static page content.

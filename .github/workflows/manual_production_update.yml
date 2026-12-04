@@ -47,16 +47,32 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
+      - name: Restore saved Adda247 articles
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/adda247.json
+          key: adda247-articles-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: adda247-articles-
+
       - name: Run production scraper and upload PDFs
         id: run_production
         env:
           GITHUB_ACTIONS: "true"
           PYTHONUNBUFFERED: "1"
+          ADDA247_CACHE_FILE: .cache/adda247.json
           ADDA247_PROXY_URL: ${{ secrets.ADDA247_PROXY_URL }}
           ADDA247_PROXY_SECRET: ${{ secrets.ADDA247_PROXY_SECRET }}
           GOOGLE_APPS_SCRIPT_URL: ${{ secrets.GOOGLE_APPS_SCRIPT_URL }}
           GOOGLE_APPS_SCRIPT_SECRET: ${{ secrets.GOOGLE_APPS_SCRIPT_SECRET }}
         run: python -u News_CA_Updater.py
+
+      - name: Save Adda247 articles
+        if: always() && hashFiles('.cache/adda247.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/adda247.json
+          key: adda247-articles-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Send completion email notification
         if: always()
         continue-on-error: true
@@ -73,6 +89,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           WORKFLOW_NAME: ${{ github.workflow }}
           EVENT_NAME: ${{ github.event_name }}
+          DEGRADED: ${{ steps.run_production.outputs.degraded }}
         run: |
           python - <<'PY'
           import json
@@ -94,6 +111,12 @@ jobs:
               else "failure"
           )
 
+          # Shown in the email's "Workflow" row; no webhook change is needed.
+          workflow_name = os.environ["WORKFLOW_NAME"]
+          degraded = os.environ.get("DEGRADED", "").strip()
+          if degraded:
+              workflow_name += f" | DEGRADED: {degraded}"
+
           now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
           started_at = os.environ.get("STARTED_AT") or now
           run_id = int(os.environ["RUN_ID"])
@@ -108,7 +131,7 @@ jobs:
                   "id": run_id,
                   "run_number": run_number,
                   "run_attempt": run_attempt,
-                  "name": os.environ["WORKFLOW_NAME"],
+                  "name": workflow_name,
                   "event": os.environ["EVENT_NAME"],
                   "conclusion": conclusion,
                   "status": "completed",

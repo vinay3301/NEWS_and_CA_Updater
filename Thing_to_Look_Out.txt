@@ -158,6 +158,18 @@ ADDITIONAL PROJECT OPERATING FIXES
 - Keep three Apps Script responsibilities separate: Adda247 proxy, Drive
   upload bridge, completion notification handler.
 
+ADDA247 403 RESILIENCE (approved by the owner, 5 Dec 2026)
+---------------------------------------------------------
+- Issue: Adda247 returned HTTP 403 to most proxy requests. Banking was empty in
+  14 of runs #57-#71, while runs reported success and overwrote the Drive PDFs.
+- Root cause of the 403: not established.
+- Fix: saved-article cache, saved fallback for failed/empty sections, degraded
+  notices, 2 s spacing, stop article fetches after 5 refusals in a row (this
+  also skips the 5 s / 15 s recovery retries while blocked).
+- Also fixed: Adda247Proxy.gs used new URL(), which Apps Script does not provide.
+  The .gs change needs a manual deployment to the proxy project.
+- Tests: offline simulation only; no production run.
+
 CHECKLIST BEFORE AND AFTER EVERY CHANGE
 ---------------------------------------
 Before:

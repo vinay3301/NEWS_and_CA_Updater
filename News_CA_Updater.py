@@ -1601,21 +1601,21 @@ def extract_affairscloud_rich_content(
         )
 
         if resp.status_code != 200:
+            print(
+                f"[Source HTTP] {url} returned HTTP {resp.status_code}; "
+                f"response length {len(resp.text or '')}."
+            )
             return (
                 headline,
-                [
-                    {
-                        "type": "paragraph",
-                        "text": html.escape(headline)
-                    }
-                ],
+                [{"type": "paragraph", "text": html.escape(headline)}],
                 None
             )
 
-        soup = BeautifulSoup(
-            resp.text,
-            'html.parser'
+        print(
+            f"[Source HTTP] HTTP {resp.status_code}; "
+            f"{len(resp.text or '')} HTML characters: {url}"
         )
+        soup = BeautifulSoup(resp.text, 'html.parser')
 
         # =============================================================
         # FEATURED IMAGE
@@ -2246,151 +2246,97 @@ def retry_incomplete_adda247_articles(rows, session):
 # === CURRENT AFFAIRS FETCHERS ===
 
 def fetch_affairscloud_today_and_yesterday(session):
-    show_status(
-        "Scraping AffairsCloud Current Affairs..."
-    )
-
+    show_status("Scraping AffairsCloud Current Affairs...")
     ac_articles = []
-
-    today_dt = datetime.now()
+    today_dt = india_now()
     yesterday_dt = today_dt - timedelta(days=1)
+    dates_to_fetch = [("Today", today_dt), ("Yesterday", yesterday_dt)]
 
-    dates_to_fetch = [
-        ("Today", today_dt),
-        ("Yesterday", yesterday_dt)
-    ]
-
-    base_ca_url = (
-        "https://affairscloud.com/"
-        "current-affairs-ca/current-affairs-today/"
-    )
-
+    base_ca_url = "https://affairscloud.com/current-affairs-ca/current-affairs-today/"
     try:
-        resp = session.get(
-            base_ca_url,
-            headers=HEADERS,
-            timeout=12
+        resp = session.get(base_ca_url, headers=HEADERS, timeout=20)
+        print(
+            f"[AffairsCloud] Listing HTTP {resp.status_code}; "
+            f"{len(resp.text or '')} HTML characters: {base_ca_url}"
         )
-
-        if resp.status_code == 200:
-            soup = BeautifulSoup(
-                resp.text,
-                'html.parser'
-            )
-
+        if resp.status_code != 200:
+            print(f"[!] AffairsCloud listing unavailable (HTTP {resp.status_code}); using date-based article URLs.")
             post_links = []
-
-            for a in soup.find_all(
-                'a',
-                href=True
-            ):
+        else:
+            soup = BeautifulSoup(resp.text, 'html.parser')
+            post_links = []
+            for a in soup.find_all('a', href=True):
                 href = a['href']
-                text = sanitize_text(
-                    a.get_text()
-                )
-
+                link_text = sanitize_text(a.get_text())
                 if (
                     "current-affairs-" in href
-                    and any(
-                        month in text.lower()
-                        for month in [
-                            "january",
-                            "february",
-                            "march",
-                            "april",
-                            "may",
-                            "june",
-                            "july",
-                            "august",
-                            "september",
-                            "october",
-                            "november",
-                            "december"
-                        ]
-                    )
+                    and any(month in link_text.lower() for month in [
+                        "january", "february", "march", "april", "may", "june",
+                        "july", "august", "september", "october", "november", "december"
+                    ])
+                    and href not in post_links
+                    and "category" not in href
+                    and "pdf" not in href
                 ):
-                    if (
-                        href not in post_links
-                        and "category" not in href
-                        and "pdf" not in href
-                    ):
-                        post_links.append(
-                            href
-                        )
+                    post_links.append(href)
 
-            for label, dt in dates_to_fetch:
-                day_str = str(dt.day)
-                month_name = (
-                    dt.strftime("%B").lower()
+        for label, dt in dates_to_fetch:
+            day_str = str(dt.day)
+            month_name = dt.strftime("%B").lower()
+            year_str = str(dt.year)
+            matched_link = next((
+                link for link in post_links
+                if (
+                    f"{day_str}-{month_name}-{year_str}" in link.lower()
+                    or f"{day_str}-{dt.strftime('%b').lower()}-{year_str}" in link.lower()
                 )
-                year_str = str(dt.year)
-
-                matched_link = None
-
-                for link in post_links:
-                    link_lower = link.lower()
-
-                    if (
-                        f"{day_str}-{month_name}-{year_str}"
-                        in link_lower
-                        or
-                        f"{day_str}-{dt.strftime('%b').lower()}-{year_str}"
-                        in link_lower
-                    ):
-                        matched_link = link
-                        break
-
-                if not matched_link:
-                    matched_link = (
-                        "https://affairscloud.com/"
-                        f"current-affairs-{day_str}-"
-                        f"{month_name}-{year_str}/"
-                    )
-
-                print(
-                    f"[*] Fetching AffairsCloud {label} "
-                    f"({dt.strftime('%d %b %Y')}): "
-                    f"{matched_link}"
+            ), None)
+            if not matched_link:
+                matched_link = (
+                    f"https://affairscloud.com/current-affairs-{day_str}-"
+                    f"{month_name}-{year_str}/"
                 )
 
-                title_lbl = (
-                    "AffairsCloud Current Affairs - "
-                    f"{dt.strftime('%d %B %Y')} "
-                    f"({label})"
-                )
+            title_lbl = (
+                "AffairsCloud Current Affairs - "
+                f"{dt.strftime('%d %B %Y')} ({label})"
+            )
+            print(f"[*] Fetching AffairsCloud {label} ({dt.strftime('%d %b %Y')}): {matched_link}")
 
-                plain_desc, structured_data, img_url = (
-                    extract_affairscloud_rich_content(
-                        session,
-                        matched_link,
-                        title_lbl
-                    )
-                )
-
-                ac_articles.append(
-                    {
-                        'ts': dt.date(),
-                        'source_name': 'AffairsCloud',
-                        'date_label':
-                            f"AffairsCloud "
-                            f"({dt.strftime('%d %b %Y')})",
-                        'title': title_lbl,
-                        'desc': plain_desc,
-                        'plain_text': plain_desc,
-                        'structured_content':
-                            structured_data,
-                        'image_url': img_url,
-                        'raw_link': matched_link
-                    }
-                )
+            plain_desc, structured_data, img_url = extract_affairscloud_rich_content(
+                session, matched_link, title_lbl
+            )
+            content_ok = (
+                bool(plain_desc)
+                and len(re.sub(r"\\s+", " ", plain_desc).strip()) >
+                    len(title_lbl) + 30
+            )
+            print(
+                f"[AffairsCloud] {label} extraction: "
+                f"{'CONTENT OK' if content_ok else 'HEADLINE-ONLY / EMPTY'}; "
+                f"{len(plain_desc or '')} text characters; {matched_link}"
+            )
+            if content_ok:
+                ac_articles.append({
+                    'ts': dt.date(),
+                    'source_name': 'AffairsCloud',
+                    'date_label': f"AffairsCloud ({dt.strftime('%d %b %Y')})",
+                    'title': title_lbl,
+                    'desc': plain_desc,
+                    'plain_text': plain_desc,
+                    'structured_content': structured_data,
+                    'image_url': img_url,
+                    'raw_link': matched_link,
+                    'content_extracted': True
+                })
+            else:
+                print(f"[!] AffairsCloud article not included because full text was not extracted: {matched_link}")
 
     except Exception as e:
-        print(
-            f"[!] Error fetching AffairsCloud posts: {e}"
-        )
+        print(f"[!] Error fetching AffairsCloud posts: {type(e).__name__}: {e}")
 
+    print(f"[AffairsCloud] Valid articles collected: {len(ac_articles)} of {len(dates_to_fetch)} requested.")
     return ac_articles
-
 
 def _adda_parse_listing_date(text):
     """Parse common visible and machine-readable Adda247 date formats."""
@@ -2505,7 +2451,7 @@ def fetch_adda247_previous_3_days(session):
     )
 
     cutoff_date_ca = (
-        datetime.now() - timedelta(days=3)
+        india_now() - timedelta(days=3)
     ).date()
 
     ca_target_urls = [
@@ -2599,7 +2545,7 @@ def fetch_adda247_previous_3_days(session):
                     )
                     if date_tag
                     else
-                    datetime.now().strftime(
+                    india_now().strftime(
                         "%B %d, %Y"
                     )
                 )
@@ -2618,12 +2564,12 @@ def fetch_adda247_previous_3_days(session):
                         ).date()
                         if match
                         else
-                        datetime.now().date()
+                        india_now().date()
                     )
 
                 except Exception:
                     article_date = (
-                        datetime.now().date()
+                        india_now().date()
                     )
 
                 if article_date >= cutoff_date_ca:
@@ -2685,7 +2631,7 @@ def fetch_banking_current_affairs(
     )
 
     cutoff_date = (
-        datetime.now()
+        india_now()
         - timedelta(days=cutoff_days)
     ).date()
 
@@ -2785,7 +2731,7 @@ def fetch_banking_current_affairs(
                 date_p = desc_div.find('p')
 
                 article_date = (
-                    datetime.now().date()
+                    india_now().date()
                 )
 
                 if date_p:
@@ -4059,6 +4005,30 @@ def run_updates():
             notif_lines.append(
                 f"• {item['title']}"
             )
+
+    # Source-health diagnostics: PDF generation may continue with partial results,
+    # but the logs must make missing source content explicit.
+    ac_valid = sum(1 for row in ac_items if row.get("content_extracted"))
+    adda_valid = sum(1 for row in adda_items if row.get("content_extracted"))
+    banking_valid = sum(1 for row in rows_banking if row.get("content_extracted"))
+    print(
+        "[SOURCE SUMMARY] "
+        f"AffairsCloud: {ac_valid}/{len(ac_items)} valid; "
+        f"Adda247 CA: {adda_valid}/{len(adda_items)} full-text; "
+        f"Adda247 Banking: {banking_valid}/{len(rows_banking)} full-text."
+    )
+    if not ac_valid:
+        print("[SOURCE WARNING] AffairsCloud returned no verified full-text articles.")
+    if not adda_valid:
+        print("[SOURCE WARNING] Adda247 CA returned no verified full-text articles.")
+    if not banking_valid:
+        print("[SOURCE WARNING] Adda247 Banking returned no verified full-text articles.")
+    if not ac_valid and not adda_valid and not banking_valid:
+        raise RuntimeError(
+            "All Current Affairs sources failed content validation. "
+            "PDF generation and Drive overwrite were stopped to avoid publishing "
+            "a digest with no verified Current Affairs content."
+        )
 
     # 4. GENERATE PDFS
     show_status(

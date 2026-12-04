@@ -175,13 +175,9 @@ function testAdda247Fetch() {
 }
 
 function isAllowedAdda247Url(url) {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' &&
-      ADDA247_ALLOWED_HOSTS.indexOf(parsed.hostname.toLowerCase()) !== -1;
-  } catch (err) {
-    return false;
-  }
+  // Apps Script has no URL class, so parse the host with a strict pattern.
+  const match = /^https:\/\/([^\/?#:@\\]+)(?::443)?(?:[\/?#]|$)/i.exec(String(url || ''));
+  return !!match && ADDA247_ALLOWED_HOSTS.indexOf(match[1].toLowerCase()) !== -1;
 }
 
 function constantTimeEquals(a, b) {

@@ -249,9 +249,32 @@ class Adda247ProxySession:
         "www.currentaffairs.adda247.com"
     }
 
+    # Pause between proxy calls, and the number of refused (403/429) requests
+    # in a row after which further article fetches are skipped.
+    MIN_INTERVAL_SECONDS = 2.0
+    BLOCK_THRESHOLD = 5
+
     def __init__(self, direct_session):
         self.direct_session = direct_session
         self.proxy_transport = requests.Session()
+        self.refused_in_a_row = 0
+        self.last_call = 0.0
+
+    @property
+    def blocked(self):
+        return self.refused_in_a_row >= self.BLOCK_THRESHOLD
+
+    @staticmethod
+    def is_listing_url(parsed):
+        return parsed.path.rstrip("/") in (
+            "", "/latest-posts", "/banking-current-affairs"
+        )
+
+    def _pace(self):
+        wait = self.last_call + self.MIN_INTERVAL_SECONDS - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        self.last_call = time.monotonic()
 
     def get(self, url, headers=None, timeout=None, **kwargs):
         from urllib.parse import urlparse
@@ -271,9 +294,17 @@ class Adda247ProxySession:
                 "ADDA247_PROXY_URL and ADDA247_PROXY_SECRET in GitHub Actions."
             )
 
+        # Listing pages are always tried; one success reopens article fetches.
+        if self.blocked and not self.is_listing_url(parsed):
+            raise RuntimeError(
+                f"Skipped: Adda247 refused {self.refused_in_a_row} requests in a row."
+            )
+
         last_error = None
+        origin_status = 0
         for attempt in range(1, 4):
             try:
+                self._pace()
                 proxy_response = self.proxy_transport.post(
                     ADDA247_PROXY_URL,
                     json={"secret": ADDA247_PROXY_SECRET, "url": url},
@@ -286,6 +317,7 @@ class Adda247ProxySession:
                 origin_status = int(result.get("status") or 0)
                 page_html = result.get("html") or ""
                 if result.get("ok") and origin_status == 200 and page_html:
+                    self.refused_in_a_row = 0
                     response = requests.Response()
                     response.status_code = 200
                     response.url = url
@@ -302,7 +334,8 @@ class Adda247ProxySession:
 
                 last_error = RuntimeError(
                     f"Apps Script could not fetch Adda247 URL "
-                    f"(origin HTTP {origin_status}, HTML length {len(page_html)})."
+                    f"(origin HTTP {origin_status}, HTML length {len(page_html)}); "
+                    f"proxy error: {result.get('error') or 'none reported'}."
                 )
 
             except Exception as exc:
@@ -312,15 +345,132 @@ class Adda247ProxySession:
                 f"[Adda247 Proxy] Attempt {attempt}/3 failed for {url}: "
                 f"{type(last_error).__name__}: {last_error}"
             )
+            if origin_status in (403, 429):
+                self.refused_in_a_row += 1
+                if self.blocked and not self.is_listing_url(parsed):
+                    break
             if attempt < 3:
-                time.sleep(3)
+                time.sleep(3 * attempt)
 
         raise RuntimeError(
-            f"Adda247 proxy failed after 3 attempts for {url}: {last_error}"
+            f"Adda247 proxy failed after {attempt} attempt(s) for {url}: {last_error}"
         ) from last_error
 
 
 
+
+
+# === SAVED ADDA247 ARTICLES (GitHub Actions only) ===
+# Successfully extracted articles are kept between runs, so each is downloaded
+# once and a refused listing page does not empty its section.
+ADDA247_CACHE_FILE = os.environ.get("ADDA247_CACHE_FILE", "").strip()
+
+
+class Adda247Store:
+    KEEP_DAYS = 90
+
+    def __init__(self, path):
+        self.path = path
+        self.articles = {}
+        if path and os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    self.articles = json.load(handle)["articles"]
+            except Exception as exc:
+                print(f"[!] Ignoring unreadable Adda247 cache: {exc}")
+        if path:
+            print(f"[Adda247 Cache] Loaded {len(self.articles)} saved article(s).")
+
+    def content(self, url):
+        entry = self.articles.get(url)
+        if not entry:
+            return None
+        return entry["plain_text"], entry["structured_content"], entry["image_url"]
+
+    def remember(self, rows):
+        for row in rows:
+            if row.get("source_name") not in ("Adda247", "Banking Current Affairs"):
+                continue
+            if not row.get("content_extracted") or not row.get("raw_link"):
+                continue
+            entry = self.articles.setdefault(row["raw_link"], {"sections": {}})
+            for key in ("plain_text", "structured_content", "image_url"):
+                entry[key] = row.get(key)
+            section = entry["sections"].get(row["source_name"])
+            date_text = row["ts"].isoformat()
+            # Keep the earliest date seen: undated listings default to today.
+            if not section or date_text < section["date"]:
+                entry["sections"][row["source_name"]] = {
+                    "title": row["title"],
+                    "date": date_text,
+                    "date_label": row["date_label"],
+                }
+
+    def saved_rows(self, source_name, days, exclude_links):
+        cutoff = (india_now() - timedelta(days=days)).date().isoformat()
+        rows = []
+        for url, entry in self.articles.items():
+            section = entry["sections"].get(source_name)
+            if not section or section["date"] < cutoff or url in exclude_links:
+                continue
+            rows.append({
+                "ts": datetime.strptime(section["date"], "%Y-%m-%d").date(),
+                "source_name": source_name,
+                "date_label": section["date_label"],
+                "title": section["title"],
+                "desc": entry["plain_text"],
+                "plain_text": entry["plain_text"],
+                "structured_content": entry["structured_content"],
+                "image_url": entry["image_url"],
+                "raw_link": url,
+                "content_extracted": True,
+            })
+        return rows
+
+    def save(self):
+        if not self.path:
+            return
+        cutoff = (india_now() - timedelta(days=self.KEEP_DAYS)).date().isoformat()
+        self.articles = {
+            url: entry for url, entry in self.articles.items()
+            if any(s["date"] >= cutoff for s in entry["sections"].values())
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        with open(self.path + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump({"articles": self.articles}, handle, ensure_ascii=False)
+        os.replace(self.path + ".tmp", self.path)
+        print(f"[Adda247 Cache] Saved {len(self.articles)} article(s).")
+
+
+adda_store = Adda247Store("")
+# Sections whose listing page could not be read during this run.
+failed_listings = set()
+
+
+def use_saved_if_needed(rows, source_name, days, label):
+    """Fill a failed or empty section from the store; return a notice or None."""
+    if source_name not in failed_listings and rows:
+        return None
+    saved = adda_store.saved_rows(
+        source_name, days, {row["raw_link"] for row in rows}
+    )
+    rows.extend(saved)
+    rows.sort(key=lambda row: row["ts"], reverse=True)
+    if saved:
+        return (f"{label}: source unavailable this run; "
+                f"{len(saved)} previously saved article(s) included.")
+    if rows:
+        return f"{label}: source partly unavailable; list may be incomplete."
+    return f"{label}: source unavailable and no saved articles."
+
+
+def report_degraded(notices):
+    for notice in notices:
+        print(f"::warning title=Degraded digest::{notice}")
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if output_path and notices:
+        with open(output_path, "a", encoding="utf-8") as handle:
+            handle.write(f"degraded={' '.join(notices)}\n")
 
 
 def check_internet():
@@ -2152,6 +2302,10 @@ def extract_adda247_article_content(session, url, headline):
     Extract one Adda247 article and explicitly report whether substantive
     article content was obtained. Keep the existing parser and PDF blocks.
     """
+    saved = adda_store.content(url)
+    if saved:
+        return (*saved, True)
+
     plain_text, structured_blocks, image_url = (
         extract_affairscloud_rich_content(session, url, headline)
     )
@@ -2208,7 +2362,8 @@ def retry_incomplete_adda247_articles(rows, session):
     for url, affected_rows in incomplete_by_url.items():
         row = affected_rows[0]
         recovered = False
-        for retry_number, wait_seconds in enumerate((5, 15), start=1):
+        retry_waits = () if getattr(session, "blocked", False) else (5, 15)
+        for retry_number, wait_seconds in enumerate(retry_waits, start=1):
             print(
                 f"[Adda247] Recovery retry {retry_number}/2: "
                 f"{row.get('title', url)}"
@@ -2489,6 +2644,7 @@ def fetch_adda247_previous_3_days(session):
             print(f"[Adda247 CA] HTTP {resp.status_code}: {url_ca}")
 
             if resp.status_code != 200:
+                failed_listings.add("Adda247")
                 continue
 
             soup = BeautifulSoup(
@@ -2615,6 +2771,7 @@ def fetch_adda247_previous_3_days(session):
                     )
 
         except Exception as e:
+            failed_listings.add("Adda247")
             print(
                 f"[!] Adda247 CA HTML scraping issue "
                 f"for {url_ca}: {e}"
@@ -2679,6 +2836,7 @@ def fetch_banking_current_affairs(
             print(f"[Adda247 Banking] Page {page} HTTP {resp.status_code}: {target_url}")
 
             if resp.status_code != 200:
+                failed_listings.add("Banking Current Affairs")
                 break
 
             soup = BeautifulSoup(
@@ -2693,6 +2851,7 @@ def fetch_banking_current_affairs(
 
             if not container:
                 print(f"[Adda247 Banking] Page {page}: expected ul.lcp_catlist not found")
+                failed_listings.add("Banking Current Affairs")
                 break
 
             items = container.find_all('li')
@@ -2806,6 +2965,7 @@ def fetch_banking_current_affairs(
             time.sleep(1)
 
         except Exception as e:
+            failed_listings.add("Banking Current Affairs")
             print(
                 f"[!] Error processing Banking CA "
                 f"page {page}: {e}"
@@ -2939,7 +3099,8 @@ def generate_pdf_document(
     banking_items,
     session,
     filepath,
-    is_desktop=False
+    is_desktop=False,
+    notices=None
 ):
     if is_desktop:
         PAGE_SIZE = A4
@@ -3307,6 +3468,14 @@ def generate_pdf_document(
                 cat_title_style
             )
         )
+
+        for notice in (notices or {}).get(cat_type, []):
+            story.append(
+                Paragraph(
+                    f'<font color="#B45309">{html.escape(notice)}</font>',
+                    styles['Normal']
+                )
+            )
 
         if not items:
             story.append(
@@ -3799,6 +3968,14 @@ def run_updates():
         # Preserve the existing direct-fetch behavior on Android/Pydroid.
         adda_session = session
 
+    global adda_store
+    failed_listings.clear()
+    adda_store = Adda247Store(
+        ADDA247_CACHE_FILE
+        if os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
+        else ""
+    )
+
     notif_lines = []
 
     # 1. RSS NEWS ARTICLES
@@ -3936,6 +4113,12 @@ def run_updates():
         )
     )
 
+    ca_notice = None
+    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+        ca_notice = use_saved_if_needed(
+            adda_items, "Adda247", 3, "Adda247 current affairs"
+        )
+
     rows_ca = []
 
     for ac_item in ac_items:
@@ -3975,6 +4158,12 @@ def run_updates():
             cutoff_days=90
         )
     )
+
+    banking_notice = None
+    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+        banking_notice = use_saved_if_needed(
+            rows_banking, "Banking Current Affairs", 90, "Banking current affairs"
+        )
 
     rows_banking.sort(
         key=lambda x: x['ts'],
@@ -4043,6 +4232,18 @@ def run_updates():
             "a digest with no verified Current Affairs content."
         )
 
+    adda_store.remember(rows_ca + rows_banking)
+    adda_store.save()
+
+    pdf_notices = {"CA": [], "BANKING": []}
+    if not ac_valid:
+        pdf_notices["CA"].append("AffairsCloud: no articles this run.")
+    if ca_notice:
+        pdf_notices["CA"].append(ca_notice)
+    if banking_notice:
+        pdf_notices["BANKING"].append(banking_notice)
+    report_degraded(pdf_notices["CA"] + pdf_notices["BANKING"])
+
     # 4. GENERATE PDFS
     show_status(
         "85% - Generating PDF Documents..."
@@ -4067,7 +4268,8 @@ def run_updates():
         rows_banking,
         session,
         local_pdf_path,
-        is_desktop=False
+        is_desktop=False,
+        notices=pdf_notices
     )
 
     # Keep both PDFs in the workflow output directory on GitHub Actions
@@ -4089,7 +4291,8 @@ def run_updates():
         rows_banking,
         session,
         drive_pdf_temp_path,
-        is_desktop=True
+        is_desktop=True,
+        notices=pdf_notices
     )
 
     # 5. UPLOAD DESKTOP PDF TO GOOGLE DRIVE & CLEANUP

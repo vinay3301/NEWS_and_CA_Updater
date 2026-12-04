@@ -2183,7 +2183,20 @@ def retry_incomplete_adda247_articles(rows, session):
             if url:
                 incomplete_by_url.setdefault(url, []).append(row)
     if not incomplete_by_url:
-        print("[Adda247] Content verification: all article pages extracted.")
+        discovered = [
+            row for row in rows
+            if row.get("source_name") in ("Adda247", "Banking Current Affairs")
+        ]
+        if discovered:
+            print(
+                f"[Adda247] Content verification: all "
+                f"{len(discovered)} discovered article page(s) were extracted."
+            )
+        else:
+            print(
+                "[Adda247] Content verification: NO ARTICLES WERE DISCOVERED; "
+                "this is not a successful extraction check."
+            )
         return []
 
     print(

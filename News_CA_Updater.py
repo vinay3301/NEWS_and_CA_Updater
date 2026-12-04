@@ -2320,82 +2320,62 @@ def extract_affairscloud_rich_content(
 
 def extract_adda247_article_content(session, url, headline):
     """
-    Lightweight Adda247 extraction.
-
-    The listing-page parser already supplies each article's title, URL and date.
-    Fetch the article page only to read its meta description (or JSON-LD
-    description fallback) and featured image. Do not run Adda247 pages through
-    the much larger AffairsCloud full-body parser.
+    Read the short description supplied in Adda247's article HTML.
+    Listing-page parsing already provides the title, URL and date.
     """
     saved = adda_store.content(url)
     if saved:
         return (*saved, True)
 
     try:
-        resp = session.get(
-            url,
-            headers=HEADERS,
-            timeout=8
-        )
+        resp = session.get(url, headers=HEADERS, timeout=8)
         if resp.status_code != 200:
-            print(
-                f"[Adda247 Article] HTTP {resp.status_code}; "
-                f"could not read description: {url}"
-            )
+            print(f"[Adda247 Article] HTTP {resp.status_code}: {url}")
             return headline, [], None, False
 
         soup = BeautifulSoup(resp.text, "html.parser")
 
-        description = ""
-        for attrs in (
-            {"name": re.compile(r"^description$", re.I)},
-            {"property": re.compile(r"^og:description$", re.I)}
-        ):
-            tag = soup.find("meta", attrs=attrs)
-            if tag and tag.get("content"):
-                description = sanitize_text(tag["content"])
-                if description:
-                    break
+        description_tag = (
+            soup.find("meta", attrs={"name": "description"})
+            or soup.find("meta", attrs={"property": "og:description"})
+        )
+        description = (
+            sanitize_text(description_tag.get("content", ""))
+            if description_tag else ""
+        )
 
-        # Some pages expose the description only in structured JSON-LD.
         if not description:
             for script in soup.find_all(
                 "script", type="application/ld+json"
             ):
                 try:
                     data = json.loads(script.string or script.get_text())
+                    if isinstance(data, dict):
+                        description = sanitize_text(
+                            data.get("description", "")
+                        )
+                    elif isinstance(data, list):
+                        description = next(
+                            (
+                                sanitize_text(item.get("description", ""))
+                                for item in data
+                                if isinstance(item, dict)
+                                and item.get("description")
+                            ),
+                            ""
+                        )
                 except (TypeError, ValueError):
                     continue
-
-                pending = data if isinstance(data, list) else [data]
-                while pending and not description:
-                    item = pending.pop(0)
-                    if isinstance(item, dict):
-                        value = item.get("description")
-                        if isinstance(value, str) and value.strip():
-                            description = sanitize_text(value)
-                            break
-                        graph = item.get("@graph")
-                        if isinstance(graph, list):
-                            pending.extend(graph)
-                    elif isinstance(item, list):
-                        pending.extend(item)
-
                 if description:
                     break
 
-        image_url = None
-        image_tag = (
-            soup.find("meta", property="og:image")
-            or soup.find(
-                "meta",
-                attrs={"name": re.compile(r"^twitter:image$", re.I)}
-            )
+        image_tag = soup.find("meta", property="og:image")
+        image_url = (
+            image_tag.get("content", "").strip()
+            if image_tag else None
         )
-        if image_tag and image_tag.get("content"):
-            candidate = image_tag["content"].strip()
-            if is_valid_url(candidate):
-                image_url = candidate
+        if image_url and not is_valid_url(image_url):
+            image_url = None
 
         description = description[:500]
         content_ok = bool(
@@ -2405,23 +2385,13 @@ def extract_adda247_article_content(session, url, headline):
         )
 
         print(
-            f"[Adda247 Article] Description "
-            f"{'found' if content_ok else 'not found'} "
-            f"({len(description)} characters): {url}"
+            f"[Adda247 Article] "
+            f"{'Description found' if content_ok else 'No description'}: {url}"
         )
-
-        return (
-            description or headline,
-            [],
-            image_url,
-            content_ok
-        )
+        return description or headline, [], image_url, content_ok
 
     except Exception as exc:
-        print(
-            f"[Adda247 Article] Description extraction failed for "
-            f"{url}: {type(exc).__name__}: {exc}"
-        )
+        print(f"[Adda247 Article] Failed for {url}: {exc}")
         return headline, [], None, False
 
 def retry_incomplete_adda247_articles(rows, session):

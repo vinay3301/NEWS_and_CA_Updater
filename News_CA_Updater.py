@@ -2308,7 +2308,7 @@ def fetch_affairscloud_today_and_yesterday(session):
             )
             content_ok = (
                 bool(plain_desc)
-                and len(re.sub(r"\\s+", " ", plain_desc).strip()) >
+                and len(re.sub(r"\s+", " ", plain_desc).strip()) >
                     len(title_lbl) + 30
             )
             print(

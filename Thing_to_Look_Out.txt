@@ -27,7 +27,8 @@ PROTECTED ARCHITECTURE
 
 1. SCHEDULING — TERMUX ONLY
 - Termux is the sole production scheduler. Current known dispatch cadence is
-  every three hours via scripts/github-dispatch.sh.
+  every three hours via scripts/github-dispatch.sh, which also collects the
+  Adda247 data (scripts/adda_collect.py).
 - GitHub Actions is the execution environment, started by workflow_dispatch.
   It is not the scheduler. Do not restore GitHub cron, Apps Script triggers,
   polling monitors, or another scheduler without explicit approval.
@@ -45,26 +46,32 @@ PROTECTED ARCHITECTURE
 - Preserve configured exclusions for recruitment, exam notices, results,
   admit cards, quizzes, mock tests, promotional material and navigation clutter.
 - A successful run does not prove every source returned every expected item.
-  Inspect discovery, extraction, recovery and incomplete-item logs and spot-check
-  generated PDFs.
+  Inspect the [Phone Data] and [SOURCE SUMMARY] lines and degraded warnings, and
+  spot-check generated PDFs.
 
-3. ADDA247 PROXY AND ARTICLE RECOVERY
-- GitHub Actions must route Adda247 listing-page and article-page requests
-  through the dedicated Apps Script proxy. Direct GitHub-hosted requests
-  previously returned HTTP 403.
-- Proxy uses ADDA247_PROXY_URL and ADDA247_PROXY_SECRET Actions secrets.
-  Preserve shared-secret validation and bounded retry behaviour.
-- AffairsCloud and RSS use their existing direct-fetch paths; do not route all
-  sources through the Adda247 proxy.
-- Preserve Adda247 recovery pass: retry incomplete article extraction twice,
-  waiting 5 seconds then 15 seconds. If still unavailable, retain headline and
-  clickable source link in the PDF with an unavailable-text notice. Never
-  silently drop the article merely because full text could not be fetched.
-- Never log or commit the proxy secret, request headers or raw secret payloads.
+3. ADDA247 — COLLECTED ON THE PHONE
+- Adda247 stays the Banking/RBI source (owner's decision). Do not replace it.
+- termux/adda_collect.py collects listings and descriptions and sends them in
+  the adda_data workflow input. GitHub Actions requests no Adda247 pages.
+  Do not move fetching back to GitHub or the proxy without approval.
+- Banking: read page 1 only and keep listed articles for 90 days in
+  ~/.cache/news-ca/adda247_state.json. Do not delete that file.
+- Keep SKIP_WORDS and parsing in the collector consistent with the filters in
+  News_CA_Updater.py.
+- Keep request pacing (2 s), the stop after 5 refusals, and the 60,000
+  character payload limit (GitHub allows 65,535 for all inputs).
+- Keep the Actions cache (.cache/adda247.json), the saved-article fallback,
+  the 6-hour age limit and degraded notices. Never silently drop an article
+  that has no description: list headline and link.
+- A damaged payload must stop the run before Drive is overwritten.
+- Local (non-Actions) runs still fetch Adda247 directly.
+- The proxy code, Adda247Proxy.gs and the 5 s / 15 s recovery are retained but
+  unused by GitHub Actions. Removing them needs approval.
+- AffairsCloud and RSS use their direct-fetch paths.
 
 4. GOOGLE DRIVE UPLOAD BRIDGE — ITS OWN APPS SCRIPT
 - GoogleAppsScript/Code.gs is the Drive upload bridge. It is separate from
-  the Adda247 proxy and the notification webhook.
+  the retired Adda247 proxy and the notification webhook.
 - GitHub Actions uses GOOGLE_APPS_SCRIPT_URL and GOOGLE_APPS_SCRIPT_SECRET.
 - Only Daily_Articles.pdf and Daily_Articles_Mobile.pdf are accepted.
 - Desktop PDF goes in the configured destination folder. Mobile PDF goes in
@@ -88,6 +95,7 @@ PROTECTED ARCHITECTURE
 - Preserve workflow artifact retention and local Termux behaviour. Termux PDF
   formatting and Drive sync logic must not be casually replaced with Drive API
   polling.
+- Note (checked 5 Dec 2026): the current workflow has no artifact upload step.
 
 6. COMPLETION EMAIL WEBHOOK — ANOTHER APPS SCRIPT
 - Production workflow itself posts completion status to a separate notification
@@ -105,14 +113,15 @@ PROTECTED ARCHITECTURE
   formatting. Never log webhook secrets.
 
 7. DEPLOYMENT AND SECURITY BOUNDARIES
-- GitHub workflow, Termux cron, Adda247 proxy, Drive upload bridge, and
+- GitHub workflow, Termux cron and collector, Drive upload bridge, and
   notification webhook are separate components.
+- A repository merge does not update the scripts on the phone; copy them again.
 - A repository commit does not deploy Apps Script. Editing one Apps Script
   project does not update another. Verify the exact project and deployment URL.
-- Required secret names in the current workflow include GOOGLE_SERVICE_ACCOUNT_JSON,
-  ADDA247_PROXY_URL, ADDA247_PROXY_SECRET, GOOGLE_APPS_SCRIPT_URL,
+- Secrets read by the current workflow: GOOGLE_APPS_SCRIPT_URL,
   GOOGLE_APPS_SCRIPT_SECRET, NOTIFICATION_WEBHOOK_URL and
-  NOTIFICATION_WEBHOOK_SECRET. Never expose their values.
+  NOTIFICATION_WEBHOOK_SECRET. ADDA247_PROXY_* are no longer read. The GitHub
+  token for dispatch lives only on the phone. Never expose any values.
 - No Apps Script deployment, production run, Drive overwrite, or schedule
   modification without explicit authorization.
 
@@ -147,19 +156,20 @@ https://github.com/vinay3301/NEWS_and_CA_Updater/pull/4
 
 ADDITIONAL PROJECT OPERATING FIXES
 ----------------------------------
-- Adda247 direct fetch from GitHub Actions returned 403. Production requests
-  were moved through the Apps Script proxy. Keep this route.
-- Adda247 incomplete articles are retained as headline + source link after
-  bounded retries rather than silently removed.
+- Adda247 direct fetch from GitHub Actions returned 403. Requests were moved
+  to an Apps Script proxy; superseded by phone collection (PR #8).
+- Adda247 incomplete articles are retained as headline + source link rather
+  than silently removed.
 - Termux became the only scheduler; GitHub schedule and separate polling
   monitor were removed/not part of the current production design.
 - Completion emails are posted directly by the workflow to the separate
   notification webhook; no 10-minute monitor or workflow_run notifier.
-- Keep three Apps Script responsibilities separate: Adda247 proxy, Drive
-  upload bridge, completion notification handler.
+- Keep Apps Script responsibilities separate: Drive upload bridge and
+  completion notification handler (the Adda247 proxy is retired).
 
 ADDA247 403 RESILIENCE (approved by the owner, 5 Dec 2026)
 ---------------------------------------------------------
+PR #5: https://github.com/vinay3301/NEWS_and_CA_Updater/pull/5
 - Issue: Adda247 returned HTTP 403 to most proxy requests. Banking was empty in
   14 of runs #57-#71, while runs reported success and overwrote the Drive PDFs.
 - Root cause of the 403: not established.
@@ -172,6 +182,7 @@ ADDA247 403 RESILIENCE (approved by the owner, 5 Dec 2026)
 
 ADDA247 REQUEST LIMIT CORRECTION (approved by the owner, 5 Dec 2026)
 -------------------------------------------------------------------
+PR #6: https://github.com/vinay3301/NEWS_and_CA_Updater/pull/6
 - Issue: run #72 counted attempts, not URLs, so two failing articles could stop
   all article fetches; 39 Banking articles were never tried.
 - Fix: count refused URLs, wait 60 s and continue (3 waits maximum), one
@@ -179,23 +190,57 @@ ADDA247 REQUEST LIMIT CORRECTION (approved by the owner, 5 Dec 2026)
   PDF notice now says "unavailable in this run".
 - Tests: offline simulation only.
 
+ADDA247 DESCRIPTION-ONLY EXTRACTION (owner's change)
+----------------------------------------------------
+PR #7: https://github.com/vinay3301/NEWS_and_CA_Updater/pull/7
+- Adda247 article extraction was simplified to the page's short description.
+
 ADDA247 PHONE COLLECTION (approved by the owner, 5 Dec 2026)
 -----------------------------------------------------------
+PR #8: https://github.com/vinay3301/NEWS_and_CA_Updater/pull/8
 - Issue: Adda247 returned HTTP 403 to most requests made through the proxy.
 - Fix: the phone collects listings and descriptions and sends them as a
   workflow input. GitHub Actions no longer uses the proxy or the recovery
   retries; their code is retained but unused there. Local runs are unchanged.
 - Keep the headline filters and parsing in termux/adda_collect.py the same as
   in News_CA_Updater.py.
-- Tests: offline simulation only.
+- Tests: offline simulation; then production run #77 succeeded.
 
 ADDA247 BANKING PAGINATION (5 Dec 2026)
 ---------------------------------------
+PR #9: https://github.com/vinay3301/NEWS_and_CA_Updater/pull/9
 - Issue: every ?lcp_page0=N address returned page 1 (CloudFront cache hit),
   also in the phone browser. The list stopped at 50 articles.
 - Fix: the collector reads page 1 only and keeps listed Banking articles for
   90 days in its state file on the phone. Deleting that file loses the history.
-- Tests: offline simulation only.
+- Tests: offline simulation; then production run #78 succeeded.
+
+VERIFIED STATE (5 Dec 2026, from Actions logs)
+----------------------------------------------
+- Before: Banking was usually empty in runs #57-#71 although runs were green.
+- Run #78 (11:30 IST, started by hand from Termux): AffairsCloud 2/2, Adda247
+  CA 40/40 and Banking 50/50 with description; 85 articles saved; both PDFs
+  updated in Drive; notification accepted; no degraded warnings.
+- The log shows delivery, not completeness against the website or PDF layout.
+
+OPEN ITEMS AND GAPS (not fixed)
+-------------------------------
+- First cron-started run with the new script: not yet verified.
+- Banking for roughly 6-11 Sep is missing until about 11 Dec; no PDF notice.
+- Adda247 entries are descriptions (max 500 characters), not full text.
+- Phone off or offline: no run; existing Drive PDFs stay.
+- A manual GitHub run has no phone data and still overwrites the PDFs.
+- Email subject says SUCCESS for degraded runs.
+- Run stops only if AffairsCloud and both Adda247 sections are all empty.
+- AffairsCloud clutter filter can remove a wrapper element (latent risk;
+  extraction currently works).
+- An Adda247 item without a date is dated today. Broad skip words (result,
+  university, notification) can drop relevant headlines.
+- Unused helpers: _adda_listing_links, _adda_date_near_link,
+  _adda_article_date_from_page.
+- Retired proxy code, deployment and secrets still exist.
+- Actions warns that Node.js 20 is deprecated for the actions in use.
+- Adda247 permission is not confirmed; their terms restrict copying.
 
 CHECKLIST BEFORE AND AFTER EVERY CHANGE
 ---------------------------------------
@@ -203,7 +248,7 @@ Before:
 [ ] Read this file and README.md.
 [ ] Inspect News_CA_Updater.py, requirements, workflow and relevant helpers.
 [ ] Identify the exact Apps Script project if a web app is involved.
-[ ] Identify effects on Termux schedule, source windows, proxy, retry/fallback,
+[ ] Identify effects on Termux schedule, source windows, phone collector, fallback,
     PDF, Drive overwrite or notification behaviour.
 [ ] Ask for explicit approval if protected behaviour must change.
 
@@ -211,7 +256,8 @@ After:
 [ ] Review full diff for unrelated removals.
 [ ] Run available Python syntax and regression tests.
 [ ] Validate workflow YAML and inline Python indentation.
-[ ] Verify Adda247 proxy, retries and headline/link fallback when affected.
+[ ] Verify the phone collector (--dry-run), saved-article fallback and
+    headline/link listing when affected; re-copy phone scripts after merge.
 [ ] Verify both PDFs and layouts when PDF code changes.
 [ ] Verify Drive filenames, destinations and update-in-place behaviour.
 [ ] Verify notification timeout, authentication, deduplication and
@@ -224,7 +270,8 @@ After:
 AUDIT BASIS
 -----------
 Repository vinay3301/NEWS_and_CA_Updater; default branch main.
-GitHub PR history returned #1–#4; all four show merged_at metadata. PR #3
+GitHub PR history returned #1–#4 at the first audit; #5–#9 were added and
+merged on 4-5 Dec 2026 (UTC). #1–#4 show merged_at metadata. PR #3
 description contained stale text saying it had not yet merged; GitHub merged_at
 was treated as authoritative. Current README, workflow, Code.gs and Scheduler.gs
 were inspected. Live Termux installation and deployed Apps Script projects

@@ -230,7 +230,15 @@ ADDA247 FULL TEXT THROUGH DRIVE (approved by the owner, 5 Dec 2026)
 - Needs a manual Code.gs deployment, the PHONE_SECRET property, two phone
   settings and a fresh copy of adda_collect.py.
 - Tests: offline, with six real pages saved on the phone and Code.gs run
-  against in-memory Drive services. No production run or deployment yet.
+  against in-memory Drive services.
+- Verified in production: run #85 (5 Dec, started by hand from Termux) read the
+  Drive data file; Adda247 CA 50/50 and Banking 50/50 with full text; both PDFs
+  updated in place (same Drive IDs); notification accepted. PDF layout and a
+  cron-started run are not yet checked.
+- Deployment note: "Adda247 Fetch Test" is the retired proxy project, not the
+  Drive bridge. The bridge is the project with UPLOAD_SECRET, PHONE_SECRET and
+  DRIVE_FOLDER_ID, whose web app URL is the GOOGLE_APPS_SCRIPT_URL secret.
+  Web app calls show in that project's Executions page, not in My Executions.
 
 VERIFIED STATE (5 Dec 2026, from Actions logs)
 ----------------------------------------------
@@ -246,7 +254,7 @@ VERIFIED STATE (5 Dec 2026, from Actions logs)
 OPEN ITEMS AND GAPS (not fixed)
 -------------------------------
 - Banking for roughly 6-11 Sep is missing until about 11 Dec; no PDF notice.
-- Full text through Drive is not yet verified in production.
+- A cron-started full-text run and the long PDF layout are not yet checked.
 - Very long PDFs are expected with full text (90 days of Banking).
 - Phone off or offline: no run; existing Drive PDFs stay.
 - A manual GitHub run has no phone data and still overwrites the PDFs.

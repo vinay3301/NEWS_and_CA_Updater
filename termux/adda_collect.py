@@ -34,7 +34,6 @@ STATE_FILE = os.path.join(STATE_DIR, "adda247_state.json")
 IST = timezone(timedelta(hours=5, minutes=30))
 CA_DAYS, BANKING_DAYS = 3, 90
 PAUSE_SECONDS = 2
-MAX_BANKING_PAGES = 15
 STOP_AFTER_REFUSALS = 5
 # GitHub allows 65,535 characters for all workflow inputs together.
 MAX_PAYLOAD = 60000
@@ -132,13 +131,13 @@ def parse_current_affairs(page):
 
 
 def parse_banking(page):
-    """Return (rows, found_list, reached_end)."""
+    """Return (rows, found_list)."""
     soup = BeautifulSoup(page, "html.parser")
     container = soup.find("ul", class_="lcp_catlist")
     if not container:
-        return [], False, True
+        return [], False
     cutoff = today() - timedelta(days=BANKING_DAYS)
-    rows, older, recent = [], False, False
+    rows = []
     for item in container.find_all("li"):
         block = item.find("div", class_="desc")
         anchor = block.find("a", href=True) if block else None
@@ -150,11 +149,8 @@ def parse_banking(page):
         date_tag = block.find("p")
         date = listing_date(date_tag.get_text() if date_tag else "")
         if date >= cutoff:
-            recent = True
             rows.append({"s": "B", "u": link, "t": title, "d": date.isoformat()})
-        else:
-            older = True
-    return rows, True, older or not recent
+    return rows, True
 
 
 def collect_listings(session):
@@ -167,21 +163,14 @@ def collect_listings(session):
             failed.add("C")
         rows += found
 
-    base = SITE + "banking-current-affairs/"
-    for number in range(1, MAX_BANKING_PAGES + 1):
-        url = base if number == 1 else f"{base}?lcp_page0={number}"
-        status, page = get(session, url, 3)
-        found, has_list, end = (
-            parse_banking(page) if status == 200 else ([], False, True)
-        )
-        print(f"[Banking] page {number}: HTTP {status}, {len(found)} item(s)")
-        if not has_list:
-            failed.add("B")
-        rows += found
-        if end:
-            break
-    else:
-        failed.add("B")  # page limit reached before the 90-day boundary
+    # Only page 1: Adda247 returns it for every ?lcp_page0= address. Articles
+    # that later drop off it are kept by add_banking_history().
+    status, page = get(session, SITE + "banking-current-affairs/", 3)
+    found, has_list = parse_banking(page) if status == 200 else ([], False)
+    print(f"[Banking] page 1: HTTP {status}, {len(found)} item(s)")
+    if not has_list:
+        failed.add("B")
+    rows += found
 
     unique = {}
     for row in rows:
@@ -191,6 +180,24 @@ def collect_listings(session):
         if not any(row["s"] == code for row in rows):
             failed.add(code)
     return rows, sorted(failed)
+
+
+def add_banking_history(rows, state):
+    """Remember listed Banking articles and return the full 90-day list."""
+    listed = {row["u"] for row in rows if row["s"] == "B"}
+    for row in rows:
+        if row["s"] == "B":
+            entry = state["articles"].setdefault(row["u"], {})
+            entry["banking"] = {"t": row["t"], "d": row["d"]}
+    cutoff = (today() - timedelta(days=BANKING_DAYS)).isoformat()
+    earlier = [
+        {"s": "B", "u": url, "t": entry["banking"]["t"], "d": entry["banking"]["d"]}
+        for url, entry in state["articles"].items()
+        if url not in listed
+        and entry.get("banking", {}).get("d", "") >= cutoff
+    ]
+    print(f"[Banking] {len(earlier)} earlier article(s) added from this phone.")
+    return sorted(rows + earlier, key=lambda r: r["d"], reverse=True)
 
 
 def parse_description(page, title):
@@ -368,6 +375,7 @@ def main():
 
     session = requests.Session()
     rows, failed = collect_listings(session)
+    rows = add_banking_history(rows, state)
     fetch_descriptions(session, rows, state)
 
     old = (today() - timedelta(days=BANKING_DAYS + 10)).isoformat()

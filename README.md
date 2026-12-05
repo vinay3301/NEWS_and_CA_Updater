@@ -156,7 +156,7 @@ A run is **degraded** when AffairsCloud returns nothing or an Adda247 section is
 
 ### Adda247 data from the phone (replaces the proxy)
 
-`termux/adda_collect.py`, started by `termux/github-dispatch.sh`, reads the Adda247 homepage, latest posts and Banking listing pages on the phone, fetches short descriptions for new articles, and starts the workflow with the compressed result in the `adda_data` input. GitHub Actions requests no Adda247 pages (article images may still be downloaded for the PDF). The proxy, its secrets and the retry and request-limit behaviour described elsewhere in this README are no longer used by GitHub Actions.
+`termux/adda_collect.py`, started by `termux/github-dispatch.sh`, reads the Adda247 homepage, latest posts and Banking page 1 on the phone (later Banking pages returned page 1 again, so the phone remembers listed articles for 90 days), fetches short descriptions for new articles, and starts the workflow with the compressed result in the `adda_data` input. GitHub Actions requests no Adda247 pages (article images may still be downloaded for the PDF). The proxy, its secrets and the retry and request-limit behaviour described elsewhere in this README are no longer used by GitHub Actions.
 
 A run without phone data, or with data older than 6 hours, uses saved articles and is marked degraded. Install `requests` and `beautifulsoup4` on the phone, copy both files to `~/scripts/`, keep `GITHUB_TOKEN` in `~/.config/news-ca/github.env`, and schedule with `0 */3 * * *`.
 

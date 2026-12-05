@@ -2,7 +2,7 @@
 
 An automated news and current-affairs digest generator. It collects selected news and exam-relevant current-affairs articles, builds desktop and mobile-friendly PDFs, and publishes both PDFs to Google Drive.
 
-The production workflow runs on GitHub Actions and is dispatched automatically by a Termux cron job every 3 hours, or manually from GitHub Actions. The phone also collects the Adda247 listings and descriptions and sends them with that request. Google Apps Script is used for the Google Drive upload bridge and a separate notification webhook that sends completion emails. The production workflow posts its own completion notification directly to that webhook; there is no polling monitor or GitHub `workflow_run` notification workflow.
+The production workflow runs on GitHub Actions and is dispatched automatically by a Termux cron job every 3 hours, or manually from GitHub Actions. The phone also collects the Adda247 listings and full article text and passes them to the workflow through a private Drive data file. Google Apps Script is used for the Google Drive upload bridge and a separate notification webhook that sends completion emails. The production workflow posts its own completion notification directly to that webhook; there is no polling monitor or GitHub `workflow_run` notification workflow.
 
 ## Contents
 
@@ -27,10 +27,10 @@ The production workflow runs on GitHub Actions and is dispatched automatically b
 The production script:
 
 1. Reads recent headlines from selected news RSS feeds.
-2. Collects current-affairs articles from AffairsCloud, and takes Adda247 current affairs from the data sent by the phone.
+2. Collects current-affairs articles from AffairsCloud, and takes Adda247 current affairs from the data collected by the phone.
 3. Takes Adda247 Banking and RBI current affairs from the same phone data.
 4. Filters out unrelated exam notices, recruitment posts, quizzes, promotional material, and other configured clutter.
-5. Extracts AffairsCloud article text, headings, lists, tables, links, and available images; Adda247 entries carry a short description, link and, where available, an image.
+5. Extracts AffairsCloud article text, headings, lists, tables, links, and available images; Adda247 articles carry the full text with the same formatting, a link and, where available, an image.
 6. Generates a desktop PDF and a mobile-friendly PDF.
 7. Uploads both PDFs to Google Drive, replacing the existing files when they are already present.
 
@@ -42,12 +42,13 @@ The production entry point is `News_CA_Updater.py`. GitHub Actions runs this fil
  Android phone (Termux cron, every 3 hours)
    github-dispatch.sh -> adda_collect.py
      reads Adda247 homepage, latest posts, Banking page 1
-     fetches short descriptions for new articles
+     fetches full text and description for new articles
                  |
-                 |  workflow_dispatch: adda_data (gzip + base64), batch_id
+                 |  1. data file to Drive (through the bridge, PHONE_SECRET)
+                 |  2. workflow_dispatch: adda_data=drive, batch_id
                  v
  GitHub Actions -> News_CA_Updater.py
-     phone data  +  News RSS and AffairsCloud (fetched directly)
+     Drive data file  +  News RSS and AffairsCloud (fetched directly)
      +  saved Adda247 articles (Actions cache)
                  |
                  v
@@ -77,11 +78,13 @@ The bridge accepts only these two file names:
 - `Daily_Articles.pdf`
 - `Daily_Articles_Mobile.pdf`
 
-It checks the shared secret and updates an existing file in its destination folder. Updating the existing file preserves its Google Drive file ID. If the file does not exist yet, the bridge creates it.
+For PDFs it checks the shared secret and updates an existing file in its destination folder. Updating the existing file preserves its Google Drive file ID. If the file does not exist yet, the bridge creates it.
 
 The mobile PDF is stored in a child folder named `Mobile` under the configured Drive destination folder. The desktop PDF is stored directly in the configured destination folder.
 
 The bridge uses the Advanced Google Drive service (Drive API v3) in Apps Script.
+
+The bridge also holds one Adda247 data file, `Data/adda_data.json.gz`, replaced on each collection. The phone writes it (`action=put_data`, `PHONE_SECRET`) and GitHub Actions reads it (`action=get_data`, `UPLOAD_SECRET`). The phone secret cannot upload or replace the PDFs. Do not share the `Data` folder.
 
 ### Retired: Adda247 fetch proxy
 
@@ -115,19 +118,21 @@ The source websites can change their pages, dates, feeds, or markup. Collection 
 On the phone, `termux/adda_collect.py`:
 
 - reads the three listing pages (up to three attempts each);
-- fetches a short description (the page's meta description, at most 500 characters) and image link only for articles that have none yet, 2 seconds apart, and stops fetching after 5 refusals in a row;
-- sends the list with the new descriptions. The `adda_data` input is capped at 60,000 characters; if needed, the oldest descriptions wait for the next run;
-- sends a description again until the run that carried it has succeeded.
+- downloads each article that has no saved body yet, 2 seconds apart, and stops after 5 refusals in a row;
+- keeps the article body (`div.entry-content`), description (at most 500 characters) and image link;
+- uploads everything for the listed articles to Drive as one compressed file, then starts the workflow with `adda_data=drive` and a `batch_id`.
 
-Adda247 entries are a short description plus the source link, not the full article. The log's `full-text` count for Adda247 means "has a description". An article without one is still listed, with its headline and link.
+GitHub Actions reads the file, checks that its `batch_id` matches, and formats each body with the same parser used for AffairsCloud (headings, bold text, bullets, tables). An article whose layout cannot be rendered falls back to its description, so one page cannot stop the PDF.
+
+If the Drive upload fails or is not configured, titles and short descriptions travel inside the request instead (60,000 character limit; the oldest wait for later runs, and each is resent until a run succeeds). Saved full text is still used and the run is marked degraded.
 
 ### Saved articles and degraded runs
 
-GitHub Actions saves received Adda247 descriptions in the Actions cache (`.cache/adda247.json`) for up to 90 days. GitHub removes caches not accessed for 7 days; if that happens, run `~/scripts/github-dispatch.sh --resend` on the phone.
+GitHub Actions saves received Adda247 articles in the Actions cache (`.cache/adda247.json`) for up to 90 days. GitHub removes caches not accessed for 7 days; the next Drive data file restores every listed article.
 
-Saved articles are used when a listing failed on the phone, a section is empty, the data is more than 6 hours old, or the run was started without phone data (for example from the GitHub website). A damaged payload stops the run and leaves the Drive PDFs unchanged.
+Saved articles are used when a listing failed on the phone, a section is empty, the data is more than 6 hours old, the Drive file cannot be read or does not match, or the run was started without phone data (for example from the GitHub website). A damaged payload stops the run and leaves the Drive PDFs unchanged.
 
-A run is **degraded** when AffairsCloud returns nothing, phone data is missing or old, an Adda247 section is partial or filled from saved articles, or Adda247 entries lack descriptions. The PDF shows a notice, the run log shows a warning, and the notification's workflow name includes `DEGRADED`. The success/failure conclusion is unchanged, so the email subject can still say SUCCESS.
+A run is **degraded** when AffairsCloud returns nothing, phone data is missing or old, an Adda247 section is partial or filled from saved articles, full text could not be sent, or Adda247 entries have only a description or only a headline. The PDF shows a notice, the run log shows a warning, and the notification's workflow name includes `DEGRADED`. The success/failure conclusion is unchanged, so the email subject can still say SUCCESS.
 
 If the phone is off or offline at the scheduled time, no run starts and the existing Drive PDFs stay as they are.
 
@@ -166,7 +171,7 @@ A cron entry on the Android device dispatches the production workflow every 3 ho
 0 */3 * * * /data/data/com.termux/files/home/scripts/github-dispatch.sh >> /data/data/com.termux/files/home/logs/github-dispatch-cron.log 2>&1
 ```
 
-This runs at minute 0 every third hour in the device's local time (India Standard Time when the phone is configured for IST). The helper collects the Adda247 data and starts `.github/workflows/manual_production_update.yml` on branch `main` with `confirm_drive_upload=yes`, `adda_data` and `batch_id`.
+This runs at minute 0 every third hour in the device's local time (India Standard Time when the phone is configured for IST). The helper collects the Adda247 data and starts `.github/workflows/manual_production_update.yml` on branch `main` with `confirm_drive_upload=yes`, `adda_data=drive` and `batch_id`.
 
 The workflow has a 90-minute job timeout. Its concurrency group prevents overlapping production runs; a new run does not cancel an already-running production run.
 
@@ -200,6 +205,8 @@ The file contains a shell variable assignment (do not commit or share the file):
 
 ```bash
 GITHUB_TOKEN='YOUR_FINE_GRAINED_TOKEN'
+ADDA_BRIDGE_URL='DRIVE_BRIDGE_WEB_APP_URL_ENDING_IN_/exec'
+ADDA_PHONE_SECRET='SAME_VALUE_AS_THE_PHONE_SECRET_SCRIPT_PROPERTY'
 ```
 
 The configuration directory and token file are protected with:
@@ -227,7 +234,7 @@ chmod 700 ~/scripts/github-dispatch.sh
 ```bash
 ~/scripts/github-dispatch.sh --dry-run   # collect and report; start nothing
 ~/scripts/github-dispatch.sh             # collect and start the workflow
-~/scripts/github-dispatch.sh --resend    # also send every saved description again
+~/scripts/github-dispatch.sh --resend    # fallback path: resend every saved description
 tail -n 40 ~/logs/github-dispatch-cron.log
 ```
 
@@ -238,7 +245,8 @@ tail -n 40 ~/logs/github-dispatch-cron.log
 | Path | Purpose |
 |---|---|
 | `~/.config/news-ca/github.env` | GitHub token |
-| `~/.cache/news-ca/adda247_state.json` | Descriptions, delivery status and Banking history. Deleting it loses Banking articles no longer on page 1 |
+| `~/.cache/news-ca/adda247_state.json` | Article bodies, descriptions, delivery status and Banking history. Deleting it loses Banking articles no longer on page 1 |
+| `~/.cache/news-ca/adda_data.json.gz` | Local copy of the last data file |
 | `~/.cache/news-ca/collector.lock` | Prevents two collections at once |
 
 ### Scheduling status and separation of responsibilities
@@ -358,6 +366,7 @@ Configure these as **GitHub Actions repository secrets**. Do not put their value
 In the Apps Script project containing `GoogleAppsScript/Code.gs`, configure:
 
 - `UPLOAD_SECRET` — must match the GitHub Actions secret `GOOGLE_APPS_SCRIPT_SECRET`.
+- `PHONE_SECRET` — a different long random secret, also stored on the phone as `ADDA_PHONE_SECRET`.
 - `DRIVE_FOLDER_ID` — ID of the existing parent Google Drive folder where the desktop PDF is stored and the `Mobile` subfolder is created.
 
 Enable the Advanced Google service **Drive API v3** in that Apps Script project. Deploy the script as a web app that executes as the script owner. The bridge authenticates incoming POST requests with the shared secret.
@@ -390,9 +399,9 @@ The previous FolderSync instructions are obsolete; Autosync for Google Drive is 
 
 Check the `confirm_drive_upload` input. It must be set to **yes** for a manual production run. The default is **no** by design.
 
-### Adda247 articles appear as headline plus source link
+### Adda247 articles show only a description or headline
 
-The phone could not fetch that description, or it was deferred to a later run. Check `~/logs/github-dispatch-cron.log` for `without description` and `deferred`. If the phone has the descriptions but the PDF does not, run `~/scripts/github-dispatch.sh --resend`.
+In `~/logs/github-dispatch-cron.log`, check for `Full text NOT sent` (bridge URL, phone secret or Apps Script deployment), `No article body found` and `without full text`. In the workflow log, check `[Phone Data]`, `Drive data` and `Article layout cannot be rendered`.
 
 ### Adda247 sections are old or the run is degraded
 
@@ -416,7 +425,8 @@ A successful run means the pipeline completed, not necessarily that every source
 
 ## Known limits
 
-- Adda247 entries are short descriptions with links, not full articles.
+- Full text depends on Adda247 keeping its article body in `div.entry-content`.
+- Full text makes the PDFs much longer: six sample articles filled 43 mobile pages without images.
 - Banking history starts from what page 1 showed when phone collection began (it reached back to 12 September 2026 on 4–5 December). Roughly 6–11 September is missing from the 90-day window until about 11 December 2026, and the PDF does not say so.
 - Scheduled runs depend on the phone being on, online and allowed to run Termux.
 - Some article images may be missing.
@@ -428,6 +438,7 @@ A successful run means the pipeline completed, not necessarily that every source
 - Never commit API tokens, proxy secrets, OAuth credentials, service-account JSON files, or private Drive identifiers that should remain confidential.
 - The Apps Script web apps require a shared secret because their web-app endpoints are called by GitHub Actions.
 - The Drive upload bridge accepts only the two expected PDF file names.
+- Keep `ADDA_PHONE_SECRET` only on the phone; it can only replace the Adda247 data file.
 - Keep the GitHub token limited to this repository with Actions read/write permission, and only in `~/.config/news-ca/github.env`.
 - Review GitHub Actions logs before sharing them publicly, and redact any accidentally exposed credentials.
 
@@ -438,7 +449,7 @@ A successful run means the pipeline completed, not necessarily that every source
 - **Automatic production scheduling:** Termux cron dispatches the GitHub Actions production workflow every 3 hours.
 - **Manual production generation:** GitHub Actions workflow dispatch with confirm_drive_upload=yes.
 - **GitHub Actions cron:** Removed; do not add a second schedule while Termux is active.
-- **Adda247 collection:** Termux on the phone; sent to GitHub Actions with each dispatch.
+- **Adda247 collection:** Termux on the phone; full text reaches GitHub Actions through the Drive data file.
 - **PDF upload:** separate Apps Script Drive bridge.
 - **Completion email:** production workflow's final notification step → direct Apps Script webhook; no GitHub workflow_run notification workflow and no Apps Script polling monitor.
 - **Notification Apps Script:** webhook receiver only; no scheduler triggers.

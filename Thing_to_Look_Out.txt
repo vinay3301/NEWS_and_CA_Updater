@@ -189,6 +189,14 @@ ADDA247 PHONE COLLECTION (approved by the owner, 5 Dec 2026)
   in News_CA_Updater.py.
 - Tests: offline simulation only.
 
+ADDA247 BANKING PAGINATION (5 Dec 2026)
+---------------------------------------
+- Issue: every ?lcp_page0=N address returned page 1 (CloudFront cache hit),
+  also in the phone browser. The list stopped at 50 articles.
+- Fix: the collector reads page 1 only and keeps listed Banking articles for
+  90 days in its state file on the phone. Deleting that file loses the history.
+- Tests: offline simulation only.
+
 CHECKLIST BEFORE AND AFTER EVERY CHANGE
 ---------------------------------------
 Before:

@@ -221,11 +221,13 @@ VERIFIED STATE (5 Dec 2026, from Actions logs)
 - Run #78 (11:30 IST, started by hand from Termux): AffairsCloud 2/2, Adda247
   CA 40/40 and Banking 50/50 with description; 85 articles saved; both PDFs
   updated in Drive; notification accepted; no degraded warnings.
-- The log shows delivery, not completeness against the website or PDF layout.
+- Runs #79 (12:00 IST) and #80 (15:00 IST) started on the cron times and
+  succeeded: Adda247 CA 40/40 and 46/46, Banking 50/50 both, both PDFs updated,
+  notification accepted. Cron as the starter is inferred from the timing.
+- The logs show delivery, not completeness against the website or PDF layout.
 
 OPEN ITEMS AND GAPS (not fixed)
 -------------------------------
-- First cron-started run with the new script: not yet verified.
 - Banking for roughly 6-11 Sep is missing until about 11 Dec; no PDF notice.
 - Adda247 entries are descriptions (max 500 characters), not full text.
 - Phone off or offline: no run; existing Drive PDFs stay.
@@ -270,8 +272,8 @@ After:
 AUDIT BASIS
 -----------
 Repository vinay3301/NEWS_and_CA_Updater; default branch main.
-GitHub PR history returned #1–#4 at the first audit; #5–#9 were added and
-merged on 4-5 Dec 2026 (UTC). #1–#4 show merged_at metadata. PR #3
+GitHub PR history returned #1–#4 at the first audit; #5–#10 were added and
+merged on 4-5 Dec 2026 (UTC); #10 is documentation only. #1–#4 show merged_at metadata. PR #3
 description contained stale text saying it had not yet merged; GitHub merged_at
 was treated as authoritative. Current README, workflow, Code.gs and Scheduler.gs
 were inspected. Live Termux installation and deployed Apps Script projects

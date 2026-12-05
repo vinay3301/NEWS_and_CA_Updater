@@ -51,15 +51,21 @@ PROTECTED ARCHITECTURE
 
 3. ADDA247 — COLLECTED ON THE PHONE
 - Adda247 stays the Banking/RBI source (owner's decision). Do not replace it.
-- termux/adda_collect.py collects listings and descriptions and sends them in
-  the adda_data workflow input. GitHub Actions requests no Adda247 pages.
+- termux/adda_collect.py collects listings, full article bodies and
+  descriptions, uploads one data file to Drive and dispatches adda_data=drive.
+  GitHub Actions requests no Adda247 pages. Full text is required by the owner.
+- GitHub formats bodies with extract_affairscloud_rich_content; changes to
+  that parser affect Adda247 too. Keep the per-article trial render.
+- Keep the inline description fallback for a failed Drive upload, and the
+  batch_id check on the downloaded file.
+- Never put Adda247 text in the public repository or its releases.
   Do not move fetching back to GitHub or the proxy without approval.
 - Banking: read page 1 only and keep listed articles for 90 days in
   ~/.cache/news-ca/adda247_state.json. Do not delete that file.
 - Keep SKIP_WORDS and parsing in the collector consistent with the filters in
   News_CA_Updater.py.
 - Keep request pacing (2 s), the stop after 5 refusals, and the 60,000
-  character payload limit (GitHub allows 65,535 for all inputs).
+  character limit of the fallback (GitHub allows 65,535 for all inputs).
 - Keep the Actions cache (.cache/adda247.json), the saved-article fallback,
   the 6-hour age limit and degraded notices. Never silently drop an article
   that has no description: list headline and link.
@@ -73,7 +79,9 @@ PROTECTED ARCHITECTURE
 - GoogleAppsScript/Code.gs is the Drive upload bridge. It is separate from
   the retired Adda247 proxy and the notification webhook.
 - GitHub Actions uses GOOGLE_APPS_SCRIPT_URL and GOOGLE_APPS_SCRIPT_SECRET.
-- Only Daily_Articles.pdf and Daily_Articles_Mobile.pdf are accepted.
+- Only Daily_Articles.pdf and Daily_Articles_Mobile.pdf are accepted as PDFs.
+- Data/adda_data.json.gz: written only with PHONE_SECRET (put_data), read only
+  with UPLOAD_SECRET (get_data). Keep the two secrets different.
 - Desktop PDF goes in the configured destination folder. Mobile PDF goes in
   its Mobile child folder.
 - Update existing files in place to preserve Drive file IDs; create only when
@@ -215,6 +223,15 @@ PR #9: https://github.com/vinay3301/NEWS_and_CA_Updater/pull/9
   90 days in its state file on the phone. Deleting that file loses the history.
 - Tests: offline simulation; then production run #78 succeeded.
 
+ADDA247 FULL TEXT THROUGH DRIVE (approved by the owner, 5 Dec 2026)
+-------------------------------------------------------------------
+- Issue: Adda247 entries had only a description (PR #7, carried into #8).
+- Fix: phone sends article bodies through a private Drive data file.
+- Needs a manual Code.gs deployment, the PHONE_SECRET property, two phone
+  settings and a fresh copy of adda_collect.py.
+- Tests: offline, with six real pages saved on the phone and Code.gs run
+  against in-memory Drive services. No production run or deployment yet.
+
 VERIFIED STATE (5 Dec 2026, from Actions logs)
 ----------------------------------------------
 - Before: Banking was usually empty in runs #57-#71 although runs were green.
@@ -229,7 +246,8 @@ VERIFIED STATE (5 Dec 2026, from Actions logs)
 OPEN ITEMS AND GAPS (not fixed)
 -------------------------------
 - Banking for roughly 6-11 Sep is missing until about 11 Dec; no PDF notice.
-- Adda247 entries are descriptions (max 500 characters), not full text.
+- Full text through Drive is not yet verified in production.
+- Very long PDFs are expected with full text (90 days of Banking).
 - Phone off or offline: no run; existing Drive PDFs stay.
 - A manual GitHub run has no phone data and still overwrites the PDFs.
 - Email subject says SUCCESS for degraded runs.

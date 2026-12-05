@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Collect Adda247 listings and descriptions on the phone, then start the
-GitHub workflow with that data. Needs only requests and beautifulsoup4.
+"""Collect Adda247 listings, descriptions and full article text on the phone,
+upload them to Drive and start the GitHub workflow. Needs only requests and
+beautifulsoup4. ADDA_BRIDGE_URL and ADDA_PHONE_SECRET select the Drive bridge;
+if the upload fails, titles and descriptions travel with the request instead.
 
   adda_collect.py             collect and start the workflow
   adda_collect.py --dry-run   collect and report; start nothing
-  adda_collect.py --resend    send every saved description again
+  adda_collect.py --resend    resend every saved description (fallback path)
 """
 import argparse
 import base64
@@ -37,6 +39,9 @@ PAUSE_SECONDS = 2
 STOP_AFTER_REFUSALS = 5
 # GitHub allows 65,535 characters for all workflow inputs together.
 MAX_PAYLOAD = 60000
+# Same limit as the Drive bridge.
+MAX_DRIVE_PAYLOAD = 20 * 1024 * 1024
+DATA_COPY = os.path.join(STATE_DIR, "adda_data.json.gz")
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
@@ -227,12 +232,26 @@ def parse_description(page, title):
     return text, image if image.startswith("https://") else ""
 
 
-def fetch_descriptions(session, rows, state):
+def parse_body(page):
+    """Return the article body HTML, or "" if the page has none."""
+    soup = BeautifulSoup(page, "html.parser")
+    body = soup.select_one("div.entry-content")
+    if body is None:
+        return ""
+    for tag in body(["script", "style", "noscript", "iframe", "form", "svg",
+                     "button", "ins", "img"]):
+        tag.decompose()
+    if len(clean(body.get_text(" "))) < 200:
+        return ""
+    return body.decode_contents()
+
+
+def fetch_articles(session, rows, state):
     refused = 0
     for row in rows:
         entry = state["articles"].setdefault(row["u"], {})
         entry["seen"] = today().isoformat()
-        if entry.get("x"):
+        if entry.get("b"):
             continue
         if refused >= STOP_AFTER_REFUSALS:
             continue
@@ -242,9 +261,16 @@ def fetch_descriptions(session, rows, state):
             print("[!] Repeatedly refused; remaining articles wait for next run.")
         if status == 200:
             text, image = parse_description(page, row["t"])
-            if text:
-                entry.update(x=text, i=image, delivered=False)
-                save_state(state)
+            if text and text != entry.get("x"):
+                entry.update(x=text, delivered=False)
+            if image:
+                entry["i"] = image
+            body = parse_body(page)
+            if body:
+                entry["b"] = body
+            else:
+                print(f"[!] No article body found: {row['u']}")
+            save_state(state)
 
 
 def load_state():
@@ -310,7 +336,57 @@ def encode(payload):
     return base64.b64encode(gzip.compress(raw.encode("utf-8"), 9)).decode("ascii")
 
 
-def build_payload(rows, failed, state):
+def build_full_payload(rows, failed, state, batch_id):
+    """Everything saved for the listed articles, for the Drive data file."""
+    items = []
+    for row in rows:
+        item = dict(row)
+        entry = state["articles"].get(row["u"], {})
+        item.update({k: entry[k] for k in ("x", "i", "b") if entry.get(k)})
+        items.append(item)
+    payload = {
+        "v": 1,
+        "batch_id": batch_id,
+        "collected_at": datetime.now(IST).isoformat(timespec="seconds"),
+        "failed": failed,
+        "items": items,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return gzip.compress(raw.encode("utf-8"), 9)
+
+
+def upload_to_drive(data):
+    """Return "" on success, otherwise a short reason."""
+    url = os.environ.get("ADDA_BRIDGE_URL", "").strip()
+    secret = os.environ.get("ADDA_PHONE_SECRET", "").strip()
+    if not url or not secret:
+        return "ADDA_BRIDGE_URL or ADDA_PHONE_SECRET is not set"
+    encoded = base64.b64encode(data).decode("ascii")
+    if len(encoded) > MAX_DRIVE_PAYLOAD:
+        return "data file is too large for the bridge"
+    error = ""
+    for attempt in range(1, 4):
+        try:
+            result = requests.post(
+                url,
+                json={"secret": secret, "action": "put_data", "base64": encoded},
+                timeout=(60, 300),
+            ).json()
+            if result.get("ok") and result.get("size") == len(data):
+                return ""
+            error = f"bridge said: {result.get('error', 'unexpected reply')}"
+            if result.get("status") in (400, 401, 413):
+                break
+        except (requests.RequestException, ValueError) as exc:
+            # The message could contain the bridge URL, so report the type only.
+            error = type(exc).__name__
+        print(f"[!] Drive upload attempt {attempt}/3 failed: {error}")
+        if attempt < 3:
+            time.sleep(10 * attempt)
+    return error
+
+
+def build_payload(rows, failed, state, notice=""):
     items, carried = [], []
     for row in rows:
         item = dict(row)
@@ -325,6 +401,8 @@ def build_payload(rows, failed, state):
         "failed": failed,
         "items": items,
     }
+    if notice:
+        payload["notice"] = notice
     data = encode(payload)
     deferred = 0
     # Too large: hold back the oldest descriptions for the next run.
@@ -376,7 +454,7 @@ def main():
     session = requests.Session()
     rows, failed = collect_listings(session)
     rows = add_banking_history(rows, state)
-    fetch_descriptions(session, rows, state)
+    fetch_articles(session, rows, state)
 
     old = (today() - timedelta(days=BANKING_DAYS + 10)).isoformat()
     state["articles"] = {
@@ -385,26 +463,42 @@ def main():
     }
     save_state(state)
 
-    missing = sum(1 for r in rows if not state["articles"].get(r["u"], {}).get("x"))
+    def without(key):
+        return sum(1 for r in rows if not state["articles"].get(r["u"], {}).get(key))
+
+    missing, no_body = without("x"), without("b")
     names = {"C": "current affairs", "B": "banking"}
     summary = (
         f"CA {sum(r['s'] == 'C' for r in rows)}, "
         f"banking {sum(r['s'] == 'B' for r in rows)}, "
-        f"without description {missing}, "
+        f"without full text {no_body}, without description {missing}, "
         f"failed listings: {', '.join(names[c] for c in failed) or 'none'}"
     )
     print(f"SUMMARY: {summary}")
-    data, urls, deferred = build_payload(rows, failed, state)
-    print(f"Payload: {len(data)} of {MAX_PAYLOAD} characters; "
-          f"{len(urls)} description(s) included, {deferred} deferred.")
-
-    if args.dry_run:
-        print("DRY RUN: GitHub workflow not started.")
-        return 0
 
     batch_id = "adda-" + uuid.uuid4().hex[:12]
-    state["batches"][batch_id] = {"urls": urls, "sent": time.time()}
-    save_state(state)
+    full = build_full_payload(rows, failed, state, batch_id)
+    with open(DATA_COPY, "wb") as handle:
+        handle.write(full)
+    print(f"Data file: {len(full) // 1024} KB, saved at {DATA_COPY}")
+
+    if args.dry_run:
+        print("DRY RUN: nothing uploaded, GitHub workflow not started.")
+        return 0
+
+    error = upload_to_drive(full)
+    if not error:
+        data = "drive"
+        print("Data file uploaded to Drive.")
+    else:
+        print(f"[!] Full text NOT sent: {error}. Sending descriptions only.")
+        data, urls, deferred = build_payload(
+            rows, failed, state, "Full text could not be sent from the phone."
+        )
+        print(f"Payload: {len(data)} of {MAX_PAYLOAD} characters; "
+              f"{len(urls)} description(s) included, {deferred} deferred.")
+        state["batches"][batch_id] = {"urls": urls, "sent": time.time()}
+        save_state(state)
     response = requests.post(
         f"{API}/workflows/{WORKFLOW}/dispatches",
         headers=github_headers(token),
@@ -416,13 +510,15 @@ def main():
         timeout=60,
     )
     if response.status_code not in (200, 204):
-        del state["batches"][batch_id]
+        state["batches"].pop(batch_id, None)
         save_state(state)
         raise RuntimeError(
             f"GitHub dispatch failed. HTTP {response.status_code}: {response.text}"
         )
     print(f"SUCCESS: workflow dispatch accepted ({batch_id}).")
-    if failed or missing:
+    if error:
+        notify(f"Full text not sent: {error}")
+    elif failed or missing:
         notify(summary)
     return 0
 

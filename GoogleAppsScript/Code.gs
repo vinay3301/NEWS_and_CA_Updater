@@ -8,6 +8,10 @@
  *   UPLOAD_SECRET    - long random secret shared with GitHub Actions
  *   DRIVE_FOLDER_ID  - existing desktop PDF folder ID
  *
+ * Also required for Adda247 full text (see handleData):
+ *   PHONE_SECRET     - separate long random secret kept on the phone. It can
+ *                      only write the Adda247 data file, never the PDFs.
+ *
  * Enable the Advanced Google service "Drive API" (v3) in this Apps Script
  * project before deploying.
  */
@@ -15,6 +19,9 @@
 const DESKTOP_FOLDER_ID_PROPERTY = 'DRIVE_FOLDER_ID';
 const SECRET_PROPERTY = 'UPLOAD_SECRET';
 const MOBILE_FOLDER_NAME = 'Mobile';
+const PHONE_SECRET_PROPERTY = 'PHONE_SECRET';
+const DATA_FOLDER_NAME = 'Data';
+const DATA_FILE_NAME = 'adda_data.json.gz';
 
 function doGet() {
   return ContentService
@@ -33,6 +40,9 @@ function doPost(e) {
     }
 
     const payload = JSON.parse(e.postData.contents);
+    if (payload.action === 'put_data' || payload.action === 'get_data') {
+      return handleData(payload);
+    }
     const expectedSecret = PropertiesService
       .getScriptProperties()
       .getProperty(SECRET_PROPERTY);
@@ -108,6 +118,58 @@ function doPost(e) {
       error: String(err && err.message ? err.message : err)
     });
   }
+}
+
+/**
+ * Adda247 data file: the phone writes it (PHONE_SECRET), GitHub Actions reads
+ * it (UPLOAD_SECRET). It lives in the Data subfolder and is replaced each time.
+ */
+function handleData(payload) {
+  const properties = PropertiesService.getScriptProperties();
+  const writing = payload.action === 'put_data';
+  const expected = properties.getProperty(
+    writing ? PHONE_SECRET_PROPERTY : SECRET_PROPERTY);
+  if (!expected || !payload.secret ||
+      !constantTimeEquals(String(payload.secret), String(expected))) {
+    return jsonResponse(401, { ok: false, error: 'Unauthorized' });
+  }
+
+  const folderId = properties.getProperty(DESKTOP_FOLDER_ID_PROPERTY);
+  if (!folderId) {
+    throw new Error('Script property DRIVE_FOLDER_ID is not configured');
+  }
+  const folder = getOrCreateSubfolder(
+    DriveApp.getFolderById(folderId), DATA_FOLDER_NAME);
+  const existing = findFileInFolder(folder.getId(), DATA_FILE_NAME);
+
+  if (!writing) {
+    if (!existing) {
+      return jsonResponse(404, { ok: false, error: 'No data file yet' });
+    }
+    const stored = DriveApp.getFileById(existing.id).getBlob().getBytes();
+    return jsonResponse(200, {
+      ok: true,
+      base64: Utilities.base64Encode(stored),
+      size: stored.length
+    });
+  }
+
+  if (typeof payload.base64 !== 'string' || !payload.base64.length) {
+    return jsonResponse(400, { ok: false, error: 'Missing data' });
+  }
+  if (payload.base64.length > 20 * 1024 * 1024) {
+    return jsonResponse(413, { ok: false, error: 'Data payload is too large' });
+  }
+  const bytes = Utilities.base64Decode(payload.base64);
+  const blob = Utilities.newBlob(bytes, 'application/gzip', DATA_FILE_NAME);
+  if (existing) {
+    Drive.Files.update({ name: DATA_FILE_NAME }, existing.id, blob,
+      { supportsAllDrives: true });
+  } else {
+    Drive.Files.create({ name: DATA_FILE_NAME, parents: [folder.getId()] }, blob,
+      { supportsAllDrives: true });
+  }
+  return jsonResponse(200, { ok: true, size: bytes.length });
 }
 
 function getOrCreateSubfolder(parentFolder, folderName) {

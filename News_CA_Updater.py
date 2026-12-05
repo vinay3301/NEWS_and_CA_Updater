@@ -5,6 +5,8 @@ import sys
 import re
 import time
 import html
+import contextlib
+import io
 import json
 import random
 import shutil
@@ -511,11 +513,108 @@ def load_phone_data():
         encoded = (json.load(handle).get("inputs") or {}).get("adda_data")
     if not encoded:
         return None
-    # A damaged payload stops the run, leaving the current Drive PDFs in place.
-    payload = json.loads(gzip.decompress(base64.b64decode(encoded)))
+    if encoded == "drive":
+        with open(path, encoding="utf-8") as handle:
+            batch_id = json.load(handle)["inputs"].get("batch_id")
+        payload = download_phone_data(batch_id)
+        if payload is None:
+            return None
+    else:
+        # A damaged payload stops the run, leaving the current Drive PDFs in place.
+        payload = json.loads(gzip.decompress(base64.b64decode(encoded)))
     if payload.get("v") != 1 or not isinstance(payload.get("items"), list):
         raise RuntimeError("Unsupported Adda247 phone data.")
     return payload
+
+
+def download_phone_data(batch_id):
+    """Read the phone's data file through the Drive bridge, or return None."""
+    for attempt in range(1, 4):
+        try:
+            response = requests.post(
+                UPLOAD_BRIDGE_URL,
+                json={"secret": UPLOAD_BRIDGE_SECRET, "action": "get_data"},
+                timeout=(30, 300),
+            )
+            response.raise_for_status()
+            result = response.json()
+            if not result.get("ok"):
+                raise RuntimeError(result.get("error", "Unknown bridge error"))
+            payload = json.loads(
+                gzip.decompress(base64.b64decode(result["base64"]))
+            )
+            if payload.get("batch_id") != batch_id:
+                raise RuntimeError("Drive data file is from another collection.")
+            print("[Phone Data] Data file read from Drive.")
+            return payload
+        except Exception as exc:
+            # Do not print request errors: they can contain the bridge URL.
+            reason = exc if isinstance(exc, RuntimeError) else type(exc).__name__
+            print(f"[!] Drive data attempt {attempt}/3 failed: {reason}")
+            if attempt < 3:
+                time.sleep(10 * attempt)
+    return None
+
+
+class SavedPageSession:
+    """Hands an article body sent by the phone to the existing HTML parser."""
+
+    def __init__(self, body):
+        self.status_code = 200
+        self.text = f'<html><body><div class="entry-content">{body}</div></body></html>'
+
+    def get(self, *args, **kwargs):
+        return self
+
+
+def blocks_renderable(blocks):
+    """Trial-render one article at mobile page size.
+
+    One bad table or tag must not stop the whole PDF from being built.
+    """
+    style = ParagraphStyle(
+        "Check", parent=getSampleStyleSheet()["Normal"],
+        fontName=MAIN_FONT, fontSize=11.5, leading=17,
+    )
+    width = 3.96 * inch
+    try:
+        story = []
+        for block in blocks:
+            if block.get("type") == "table":
+                matrix = block.get("matrix", [])
+                if matrix:
+                    columns = max(len(row) for row in matrix)
+                    story.append(Table(
+                        [[Paragraph(cell, style) for cell in row] for row in matrix],
+                        colWidths=[width / columns] * columns,
+                    ))
+            elif block.get("type") == "bullet_list":
+                story.append(ListFlowable(
+                    [ListItem(Paragraph(item, style)) for item in block.get("items", [])],
+                    bulletType="bullet",
+                ))
+            else:
+                story.append(Paragraph(block.get("text", ""), style))
+        SimpleDocTemplate(
+            io.BytesIO(), pagesize=(4.2 * inch, 8.0 * inch),
+            leftMargin=0.12 * inch, rightMargin=0.12 * inch,
+            topMargin=0.35 * inch, bottomMargin=0.35 * inch,
+        ).build(story)
+        return True
+    except Exception as exc:
+        print(f"[!] Article layout cannot be rendered ({type(exc).__name__}).")
+        return False
+
+
+def parse_phone_body(body, url, title):
+    """Return (plain_text, blocks), or None if no article text was found."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        text, blocks, _ = extract_affairscloud_rich_content(
+            SavedPageSession(body), url, title
+        )
+    if len(text) <= len(title) + 20 or not blocks_renderable(blocks):
+        return None
+    return text, blocks
 
 
 def phone_rows(payload, code, days):
@@ -538,10 +637,15 @@ def phone_rows(payload, code, days):
         title = sanitize_text(item["t"])
         text = sanitize_text(item.get("x", ""))
         image_url = item.get("i") or None
-        if not text:
-            saved = adda_store.content(url)
-            if saved:
-                text, image_url = saved[0], saved[2]
+        blocks = []
+        parsed = parse_phone_body(item["b"], url, title) if item.get("b") else None
+        saved = adda_store.content(url)
+        if parsed:
+            text, blocks = parsed
+        elif saved and (saved[1] or not text):
+            # Saved full text beats a description; saved text beats nothing.
+            text, blocks = saved[0], saved[1]
+            image_url = image_url or saved[2]
         label = date.strftime("%d %b %Y")
         rows.append({
             "ts": date,
@@ -550,7 +654,7 @@ def phone_rows(payload, code, days):
             "title": title,
             "desc": text or title,
             "plain_text": text or title,
-            "structured_content": [],
+            "structured_content": blocks,
             "image_url": image_url if is_valid_url(image_url) else None,
             "raw_link": url,
             "content_extracted": bool(text),
@@ -558,7 +662,9 @@ def phone_rows(payload, code, days):
     rows.sort(key=lambda row: row["ts"], reverse=True)
     print(
         f"[Phone Data] {source_name}: {len(rows)} listed; "
-        f"{sum(1 for row in rows if row['content_extracted'])} with description."
+        f"{sum(1 for row in rows if row['structured_content'])} with full text; "
+        f"{sum(1 for row in rows if row['content_extracted'] and not row['structured_content'])} "
+        f"description only."
     )
     return rows
 
@@ -576,7 +682,7 @@ def phone_data_state(payload):
     if age_hours > PHONE_DATA_MAX_AGE_HOURS:
         failed_listings.update(PHONE_SECTIONS.values())
         return f"Phone data is {age_hours:.0f} hours old."
-    return None
+    return payload.get("notice")
 
 
 def check_internet():
@@ -4370,6 +4476,13 @@ def run_updates():
             pdf_notices[key].append(
                 f"{missing} Adda247 article(s) have no description yet; "
                 f"headline and link shown."
+            )
+        short = sum(1 for row in rows if row.get("content_extracted")
+                    and not row.get("structured_content")
+                    and "adda247.com" in row.get("raw_link", ""))
+        if short and os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+            pdf_notices[key].append(
+                f"{short} Adda247 article(s) show a short description only."
             )
     if phone_notice:
         pdf_notices["CA"].insert(0, phone_notice)

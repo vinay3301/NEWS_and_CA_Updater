@@ -1,4 +1,6 @@
 name: Scheduled and Manual Production News CA PDF Update
+# The phone finds its own run by batch_id.
+run-name: News CA PDF update ${{ inputs.batch_id }}
 
 on:
   workflow_dispatch:
@@ -11,6 +13,16 @@ on:
           - "no"
           - "yes"
         default: "no"
+      adda_data:
+        description: "Filled in by termux/adda_collect.py. Leave empty for manual runs."
+        required: false
+        type: string
+        default: ""
+      batch_id:
+        description: "Filled in by termux/adda_collect.py."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -60,8 +72,6 @@ jobs:
           GITHUB_ACTIONS: "true"
           PYTHONUNBUFFERED: "1"
           ADDA247_CACHE_FILE: .cache/adda247.json
-          ADDA247_PROXY_URL: ${{ secrets.ADDA247_PROXY_URL }}
-          ADDA247_PROXY_SECRET: ${{ secrets.ADDA247_PROXY_SECRET }}
           GOOGLE_APPS_SCRIPT_URL: ${{ secrets.GOOGLE_APPS_SCRIPT_URL }}
           GOOGLE_APPS_SCRIPT_SECRET: ${{ secrets.GOOGLE_APPS_SCRIPT_SECRET }}
         run: python -u News_CA_Updater.py

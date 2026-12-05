@@ -1,4 +1,6 @@
 import os
+import base64
+import gzip
 import sys
 import re
 import time
@@ -492,6 +494,89 @@ def report_degraded(notices):
     if output_path and notices:
         with open(output_path, "a", encoding="utf-8") as handle:
             handle.write(f"degraded={' '.join(notices)}\n")
+
+
+# === ADDA247 DATA COLLECTED ON THE PHONE (termux/adda_collect.py) ===
+# GitHub Actions receives it as a workflow input and requests no Adda247 pages.
+PHONE_DATA_MAX_AGE_HOURS = 6
+PHONE_SECTIONS = {"C": "Adda247", "B": "Banking Current Affairs"}
+
+
+def load_phone_data():
+    """Return the decoded payload, or None if this run was started without one."""
+    path = os.environ.get("GITHUB_EVENT_PATH", "")
+    if not path or not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        encoded = (json.load(handle).get("inputs") or {}).get("adda_data")
+    if not encoded:
+        return None
+    # A damaged payload stops the run, leaving the current Drive PDFs in place.
+    payload = json.loads(gzip.decompress(base64.b64decode(encoded)))
+    if payload.get("v") != 1 or not isinstance(payload.get("items"), list):
+        raise RuntimeError("Unsupported Adda247 phone data.")
+    return payload
+
+
+def phone_rows(payload, code, days):
+    source_name = PHONE_SECTIONS[code]
+    cutoff = (india_now() - timedelta(days=days)).date()
+    rows, seen = [], set()
+    for item in (payload or {}).get("items", []):
+        url = str(item.get("u", ""))
+        if (
+            item.get("s") != code
+            or url in seen
+            or not url.startswith("https://currentaffairs.adda247.com/")
+            or not is_valid_url(url)
+        ):
+            continue
+        date = datetime.strptime(item["d"], "%Y-%m-%d").date()
+        if date < cutoff:
+            continue
+        seen.add(url)
+        title = sanitize_text(item["t"])
+        text = sanitize_text(item.get("x", ""))
+        image_url = item.get("i") or None
+        if not text:
+            saved = adda_store.content(url)
+            if saved:
+                text, image_url = saved[0], saved[2]
+        label = date.strftime("%d %b %Y")
+        rows.append({
+            "ts": date,
+            "source_name": source_name,
+            "date_label": f"Adda247 ({label})" if code == "C" else label,
+            "title": title,
+            "desc": text or title,
+            "plain_text": text or title,
+            "structured_content": [],
+            "image_url": image_url if is_valid_url(image_url) else None,
+            "raw_link": url,
+            "content_extracted": bool(text),
+        })
+    rows.sort(key=lambda row: row["ts"], reverse=True)
+    print(
+        f"[Phone Data] {source_name}: {len(rows)} listed; "
+        f"{sum(1 for row in rows if row['content_extracted'])} with description."
+    )
+    return rows
+
+
+def phone_data_state(payload):
+    """Mark unreliable sections as failed; return a notice or None."""
+    if payload is None:
+        failed_listings.update(PHONE_SECTIONS.values())
+        return "This run received no data from the phone."
+    failed_listings.update(
+        PHONE_SECTIONS[c] for c in payload.get("failed", []) if c in PHONE_SECTIONS
+    )
+    collected = datetime.fromisoformat(payload["collected_at"]).replace(tzinfo=None)
+    age_hours = (india_now() - collected).total_seconds() / 3600
+    if age_hours > PHONE_DATA_MAX_AGE_HOURS:
+        failed_listings.update(PHONE_SECTIONS.values())
+        return f"Phone data is {age_hours:.0f} hours old."
+    return None
 
 
 def check_internet():
@@ -4031,20 +4116,6 @@ def run_updates():
     session = requests.Session()
     session.headers.update(HEADERS)
 
-    # In GitHub Actions, route Adda247 listing and article requests through
-    # the dedicated Apps Script fetch proxy. AffairsCloud, RSS, images and
-    # all other requests continue using the original direct session.
-    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
-        if not ADDA247_PROXY_URL or not ADDA247_PROXY_SECRET:
-            raise RuntimeError(
-                "Configure ADDA247_PROXY_URL and ADDA247_PROXY_SECRET "
-                "in GitHub Actions to fetch Adda247."
-            )
-        adda_session = Adda247ProxySession(session)
-    else:
-        # Preserve the existing direct-fetch behavior on Android/Pydroid.
-        adda_session = session
-
     global adda_store
     failed_listings.clear()
     adda_store = Adda247Store(
@@ -4184,11 +4255,14 @@ def run_updates():
         )
     )
 
-    adda_items = (
-        fetch_adda247_previous_3_days(
-            adda_session
-        )
-    )
+    phone_payload, phone_notice = None, None
+    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+        phone_payload = load_phone_data()
+        phone_notice = phone_data_state(phone_payload)
+        adda_items = phone_rows(phone_payload, "C", 3)
+    else:
+        # Preserve the existing direct-fetch behavior on Android/Pydroid.
+        adda_items = fetch_adda247_previous_3_days(session)
 
     ca_notice = None
     if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
@@ -4229,12 +4303,10 @@ def run_updates():
         "Current Affairs (Adda247)..."
     )
 
-    rows_banking = (
-        fetch_banking_current_affairs(
-            adda_session,
-            cutoff_days=90
-        )
-    )
+    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
+        rows_banking = phone_rows(phone_payload, "B", 90)
+    else:
+        rows_banking = fetch_banking_current_affairs(session, cutoff_days=90)
 
     banking_notice = None
     if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
@@ -4246,34 +4318,6 @@ def run_updates():
         key=lambda x: x['ts'],
         reverse=True
     )
-
-    # Retry incomplete Adda247 article pages once the first pass across both
-    # current-affairs sections is complete. Never replace Drive PDFs with
-    # headline-only Adda247 entries from GitHub Actions.
-    if os.environ.get("GITHUB_ACTIONS", "").lower() == "true":
-        adda_rows_for_validation = []
-        seen_adda_urls = set()
-        for row in rows_ca + rows_banking:
-            if (
-                row.get("source_name") in ("Adda247", "Banking Current Affairs")
-                and row.get("raw_link")
-                and row["raw_link"] not in seen_adda_urls
-            ):
-                seen_adda_urls.add(row["raw_link"])
-                adda_rows_for_validation.append(row)
-
-        incomplete_adda_rows = retry_incomplete_adda247_articles(
-            adda_rows_for_validation,
-            adda_session
-        )
-        if incomplete_adda_rows:
-            # Keep failed articles in the digest as headline + clickable
-            # source link. The PDF renderer already prints each row's raw_link.
-            # Mark them so readers can see that the article body was unavailable.
-            print(
-                f"[Adda247] Continuing with {len(incomplete_adda_rows)} "
-                f"article(s) as headline + source link; full text unavailable."
-            )
 
     if rows_banking:
         notif_lines.append(
@@ -4319,6 +4363,16 @@ def run_updates():
         pdf_notices["CA"].append(ca_notice)
     if banking_notice:
         pdf_notices["BANKING"].append(banking_notice)
+    for key, rows in (("CA", rows_ca), ("BANKING", rows_banking)):
+        missing = sum(1 for row in rows if row.get("content_extracted") is False
+                      and "adda247.com" in row.get("raw_link", ""))
+        if missing:
+            pdf_notices[key].append(
+                f"{missing} Adda247 article(s) have no description yet; "
+                f"headline and link shown."
+            )
+    if phone_notice:
+        pdf_notices["CA"].insert(0, phone_notice)
     report_degraded(pdf_notices["CA"] + pdf_notices["BANKING"])
 
     # 4. GENERATE PDFS

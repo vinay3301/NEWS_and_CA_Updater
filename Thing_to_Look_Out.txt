@@ -179,6 +179,16 @@ ADDA247 REQUEST LIMIT CORRECTION (approved by the owner, 5 Dec 2026)
   PDF notice now says "unavailable in this run".
 - Tests: offline simulation only.
 
+ADDA247 PHONE COLLECTION (approved by the owner, 5 Dec 2026)
+-----------------------------------------------------------
+- Issue: Adda247 returned HTTP 403 to most requests made through the proxy.
+- Fix: the phone collects listings and descriptions and sends them as a
+  workflow input. GitHub Actions no longer uses the proxy or the recovery
+  retries; their code is retained but unused there. Local runs are unchanged.
+- Keep the headline filters and parsing in termux/adda_collect.py the same as
+  in News_CA_Updater.py.
+- Tests: offline simulation only.
+
 CHECKLIST BEFORE AND AFTER EVERY CHANGE
 ---------------------------------------
 Before:

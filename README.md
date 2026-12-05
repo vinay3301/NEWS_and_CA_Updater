@@ -154,6 +154,12 @@ Proxy calls are at least 2 seconds apart. A refused (HTTP 403/429) article is re
 
 A run is **degraded** when AffairsCloud returns nothing or an Adda247 section is empty, partial or filled from saved articles. The PDF shows a notice, the run log shows a warning, and the notification's workflow name includes `DEGRADED`. The success/failure conclusion is unchanged.
 
+### Adda247 data from the phone (replaces the proxy)
+
+`termux/adda_collect.py`, started by `termux/github-dispatch.sh`, reads the Adda247 homepage, latest posts and Banking listing pages on the phone, fetches short descriptions for new articles, and starts the workflow with the compressed result in the `adda_data` input. GitHub Actions requests no Adda247 pages (article images may still be downloaded for the PDF). The proxy, its secrets and the retry and request-limit behaviour described elsewhere in this README are no longer used by GitHub Actions.
+
+A run without phone data, or with data older than 6 hours, uses saved articles and is marked degraded. Install `requests` and `beautifulsoup4` on the phone, copy both files to `~/scripts/`, keep `GITHUB_TOKEN` in `~/.config/news-ca/github.env`, and schedule with `0 */3 * * *`.
+
 ### AffairsCloud
 
 AffairsCloud article pages are fetched directly by the Python runner. Its extractor is designed to preserve article structure such as headings, bold text, links, bullet lists, and tables while removing known promotional and static page content.

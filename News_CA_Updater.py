@@ -3304,6 +3304,31 @@ def draw_page_decorations(canvas, doc):
 
 
 # === PDF IMAGE OPTIMIZATION ===
+# (max pixels, JPEG quality). Tier 0 is the normal quality. A PDF that would be
+# too large for the Drive bridge is rebuilt with the next lower tier.
+PDF_IMAGE_TIERS = {
+    "desktop": [(1800, 86), (1400, 76), (1100, 66), (900, 58), (700, 50)],
+    "mobile": [(1100, 82), (1000, 72), (900, 62), (700, 52)],
+}
+PDF_IMAGE_TIER = {"desktop": 0, "mobile": 0}
+# Raw PDF size that stays under the bridge's 20 MB base64 limit, with margin.
+PDF_MAX_BYTES = 14_500_000
+
+
+def generate_pdf_within_limit(path, is_desktop, *args, **kwargs):
+    """Build a PDF, lowering image quality until it fits the Drive bridge."""
+    key = "desktop" if is_desktop else "mobile"
+    PDF_IMAGE_TIER[key] = 0
+    while True:
+        generate_pdf_document(*args, path, is_desktop=is_desktop, **kwargs)
+        size = os.path.getsize(path)
+        if size <= PDF_MAX_BYTES or PDF_IMAGE_TIER[key] >= len(PDF_IMAGE_TIERS[key]) - 1:
+            break
+        PDF_IMAGE_TIER[key] += 1
+        print(f"[!] {os.path.basename(path)} is {size / 1048576:.1f} MB; "
+              f"rebuilding with image tier {PDF_IMAGE_TIER[key]}.")
+    return size
+
 def prepare_pdf_image(image_bytes, is_desktop=False):
     """Downsample and recompress embedded article images before adding them to a PDF.
 
@@ -3311,8 +3336,8 @@ def prepare_pdf_image(image_bytes, is_desktop=False):
     narrow page. Desktop retains higher resolution. The original image bytes
     are never modified on disk or in the source article data.
     """
-    max_dimension = 1800 if is_desktop else 1100
-    jpeg_quality = 86 if is_desktop else 82
+    key = "desktop" if is_desktop else "mobile"
+    max_dimension, jpeg_quality = PDF_IMAGE_TIERS[key][PDF_IMAGE_TIER[key]]
 
     try:
         with PILImage.open(BytesIO(image_bytes)) as source:
@@ -4506,13 +4531,13 @@ def run_updates():
         "Daily_Articles.pdf"
     )
 
-    generate_pdf_document(
+    generate_pdf_within_limit(
+        local_pdf_path,
+        False,
         all_news,
         rows_ca,
         rows_banking,
         session,
-        local_pdf_path,
-        is_desktop=False,
         notices=pdf_notices
     )
 
@@ -4529,13 +4554,13 @@ def run_updates():
         "Daily_Articles_Desktop.pdf"
     )
 
-    generate_pdf_document(
+    generate_pdf_within_limit(
+        drive_pdf_temp_path,
+        True,
         all_news,
         rows_ca,
         rows_banking,
         session,
-        drive_pdf_temp_path,
-        is_desktop=True,
         notices=pdf_notices
     )
 

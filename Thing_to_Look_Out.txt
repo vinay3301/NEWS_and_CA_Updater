@@ -251,6 +251,16 @@ VERIFIED STATE (5 Dec 2026, from Actions logs)
   notification accepted. Cron as the starter is inferred from the timing.
 - The logs show delivery, not completeness against the website or PDF layout.
 
+PDF SIZE LIMIT (15 Dec 2026)
+----------------------------
+- Issue: run #124 failed; Daily_Articles.pdf was 16.67 MB (22.23 MB base64) and
+  the Drive bridge accepts at most 20 MB base64. Drive PDFs were left unchanged.
+- Fix: generate_pdf_within_limit rebuilds a PDF with lower image quality
+  (PDF_IMAGE_TIERS) until it is under 14.5 MB. Normal quality is unchanged.
+  If the lowest tier is still too large, the run fails as before.
+- Not yet found: why the desktop PDF grew from about 4 MB to 16 MB.
+- Tests: offline tier and ladder tests only.
+
 OPEN ITEMS AND GAPS (not fixed)
 -------------------------------
 - Banking for roughly 6-11 Sep is missing until about 11 Dec; no PDF notice.
